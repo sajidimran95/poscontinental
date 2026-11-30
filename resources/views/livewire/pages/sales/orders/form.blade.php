@@ -4455,6 +4455,25 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
         $this->dispatch('open-order-invoice-pdf', url: route('sales.orders.pick-list', $this->salesOrder).'?v='.time());
     }
 
+    public function downloadEdiInvoice(): void
+    {
+        if (! $this->salesOrder?->exists) {
+            $this->notifyAlert('Save the sales order first.', 'warning');
+
+            return;
+        }
+
+        $this->salesOrder->loadMissing('invoice');
+        $invoice = $this->salesOrder->invoice;
+        if (! $invoice) {
+            $this->notifyAlert('Invoice this order first, then download EDI.', 'warning');
+
+            return;
+        }
+
+        $this->dispatch('open-order-invoice-pdf', url: route('sales.invoices.edi', $invoice));
+    }
+
     /**
      * Block Enter + auto-add (or CR+LF) from counting as two scans of the same code.
      */
@@ -7042,6 +7061,7 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
                     {{ $salesOrder->invoice ? 'Edit Invoice' : 'Edit Order' }}
                 </button>
                 <button type="button" wire:click="printInvoiceStyle" class="so-btn-save" data-pos-print>Print Invoice</button>
+                <button type="button" wire:click="downloadEdiInvoice" class="so-btn-save">EDI Invoice</button>
                 <button type="button" wire:click="printPickList" class="so-btn-save">Print Pick List</button>
             @elseif (! $viewMode)
                 @unless ($salesOrder instanceof \App\Models\SalesOrder && $salesOrder->exists)

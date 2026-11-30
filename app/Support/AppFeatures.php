@@ -163,7 +163,7 @@ class AppFeatures
             'sales.invoices' => [
                 'label' => 'Invoices',
                 'group' => 'Sales',
-                'routes' => ['sales.invoices.index', 'sales.invoices.pdf', 'sales.invoices.email', 'sales.invoices.pick-list'],
+                'routes' => ['sales.invoices.index', 'sales.invoices.pdf', 'sales.invoices.edi', 'sales.invoices.email', 'sales.invoices.pick-list'],
             ],
             'sales.payments' => [
                 'label' => 'Payments & Credits',

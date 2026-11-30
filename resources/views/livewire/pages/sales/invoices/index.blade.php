@@ -788,6 +788,27 @@ new #[Layout('layouts.app'), Title('Invoices')] class extends Component
         $this->dispatch('open-invoice-pdf', url: $url);
     }
 
+    public function downloadEdiSelected(): void
+    {
+        if (! $this->selectedId) {
+            session()->flash('status', 'Select an invoice first.');
+
+            return;
+        }
+
+        $invoice = Invoice::query()
+            ->where('company_id', auth()->user()->company_id)
+            ->find($this->selectedId);
+
+        if (! $invoice) {
+            session()->flash('status', 'Invoice not found.');
+
+            return;
+        }
+
+        $this->dispatch('open-invoice-pdf', url: route('sales.invoices.edi', $invoice));
+    }
+
     public function viewInvoice(int $id): void
     {
         $this->selectedId = $id;
@@ -1192,6 +1213,7 @@ new #[Layout('layouts.app'), Title('Invoices')] class extends Component
                     title="Return qty from the selected invoice (adds RETURN ITEM lines)"
                 />
                 <x-action-item label="Print" kbd="Ctrl+P" sep wire:click="printSelected" />
+                <x-action-item label="EDI Invoice" wire:click="downloadEdiSelected" title="Download fixed-width EDI invoice (.txt)" />
                 <x-action-item
                     label="Void Invoice"
                     sep
@@ -1408,6 +1430,13 @@ new #[Layout('layouts.app'), Title('Invoices')] class extends Component
                     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
                         <rect x="3" y="2" width="10" height="12" rx="1"/>
                         <path d="M5.5 5h5M5.5 7.5h5M5.5 10h3"/>
+                    </svg>
+                </button>
+                <button type="button" wire:click="downloadEdiSelected" class="desk-rail-btn" title="Download EDI invoice" aria-label="Download EDI invoice" :disabled="! $wire.selectedId">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                        <path d="M4 2.5h5.5L13 6v7.5H4z"/>
+                        <path d="M9.5 2.5V6H13"/>
+                        <path d="M6 9.5h4M6 11.5h2.5"/>
                     </svg>
                 </button>
                 <button type="button" wire:click="editSelected" class="desk-rail-btn" title="{{ $canEditInvoice ? 'Edit invoice' : 'No invoice edit permission' }}" aria-label="Edit invoice" :disabled="! $wire.selectedId">

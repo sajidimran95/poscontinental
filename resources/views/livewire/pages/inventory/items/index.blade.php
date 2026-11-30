@@ -86,6 +86,10 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
 
     public string $queryStatus = '';
 
+    public string $listStatus = '';
+
+    public int $listStatusTick = 0;
+
     public string $querySavedPick = '';
 
     /** Stock adjust + journal track modal */
@@ -1158,18 +1162,8 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
         $this->clearSelection();
         $this->resetDeskList();
 
-        $skipped = count($ids) - count($deletable);
-        if ($deleted === 0 && $skipped > 0) {
-            session()->flash('status', 'Selected item(s) are used on orders and cannot be deleted. Mark Inactive instead.');
-
-            return;
-        }
-
-        $msg = $deleted === 1 ? '1 item deleted.' : $deleted.' items deleted.';
-        if ($skipped > 0) {
-            $msg .= ' '.$skipped.' skipped (used on orders).';
-        }
-        session()->flash('status', $msg);
+        $skippedIds = array_values(array_filter($ids, fn (int $id) => isset($usedSet[$id])));
+        $this->setListStatus($this->itemDeleteResultMessage($deleted, $skippedIds, 'item'));
     }
 
     /**
@@ -1222,14 +1216,104 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
         $this->clearSelection();
         $this->resetDeskList();
 
-        $skipped = count($ids) - count($deletable);
-        $msg = $deleted === 1
-            ? '1 List Price $0 item deleted.'
-            : $deleted.' List Price $0 items deleted.';
-        if ($skipped > 0) {
-            $msg .= ' '.$skipped.' skipped (used on orders — mark Inactive instead).';
+        $skippedIds = array_values(array_filter($ids, fn (int $id) => isset($usedSet[$id])));
+        $this->setListStatus($this->itemDeleteResultMessage($deleted, $skippedIds, 'List Price $0 item'));
+    }
+
+    protected function setListStatus(string $message): void
+    {
+        $this->listStatus = $message;
+        $this->listStatusTick++;
+        session()->flash('status', $message);
+    }
+
+    /**
+     * @param  list<int>  $skippedIds
+     */
+    protected function itemDeleteResultMessage(int $deleted, array $skippedIds, string $noun): string
+    {
+        $parts = [];
+        if ($deleted > 0) {
+            $parts[] = $deleted === 1 ? '1 '.$noun.' deleted.' : $deleted.' '.$noun.'s deleted.';
         }
-        session()->flash('status', $msg);
+
+        if ($skippedIds !== []) {
+            $parts[] = $this->cannotDeleteBecauseOrdersMessage($skippedIds);
+        }
+
+        if ($parts === []) {
+            return 'No items deleted.';
+        }
+
+        return implode(' ', $parts);
+    }
+
+    /**
+     * @param  list<int>  $itemIds
+     */
+    protected function cannotDeleteBecauseOrdersMessage(array $itemIds): string
+    {
+        $itemIds = array_values(array_unique(array_filter(array_map('intval', $itemIds))));
+        $codes = Item::query()
+            ->whereIn('id', $itemIds)
+            ->orderBy('item_code')
+            ->limit(8)
+            ->pluck('item_code')
+            ->filter()
+            ->values()
+            ->all();
+        $codeBit = $codes === [] ? '' : ' ('.implode(', ', $codes).(count($itemIds) > count($codes) ? ', …' : '').')';
+
+        $so = SalesOrderLine::query()
+            ->join('sales_orders', 'sales_orders.id', '=', 'sales_order_lines.sales_order_id')
+            ->whereIn('sales_order_lines.item_id', $itemIds)
+            ->whereNotNull('sales_orders.order_number')
+            ->distinct()
+            ->orderBy('sales_orders.order_number')
+            ->limit(16)
+            ->pluck('sales_orders.order_number')
+            ->map(fn ($n) => trim((string) $n))
+            ->filter()
+            ->unique()
+            ->values();
+        $po = PurchaseOrderLine::query()
+            ->join('purchase_orders', 'purchase_orders.id', '=', 'purchase_order_lines.purchase_order_id')
+            ->whereIn('purchase_order_lines.item_id', $itemIds)
+            ->whereNotNull('purchase_orders.po_number')
+            ->distinct()
+            ->orderBy('purchase_orders.po_number')
+            ->limit(16)
+            ->pluck('purchase_orders.po_number')
+            ->map(fn ($n) => trim((string) $n))
+            ->filter()
+            ->unique()
+            ->values();
+
+        $soList = $so->take(15)->implode(', ');
+        if ($so->count() > 15) {
+            $soList .= ', …';
+        }
+        $poList = $po->take(15)->implode(', ');
+        if ($po->count() > 15) {
+            $poList .= ', …';
+        }
+
+        $orders = [];
+        if ($soList !== '') {
+            $orders[] = 'sales order'.($so->count() === 1 ? '' : 's').' '.$soList;
+        }
+        if ($poList !== '') {
+            $orders[] = 'purchase order'.($po->count() === 1 ? '' : 's').' '.$poList;
+        }
+        $orderBit = $orders === [] ? 'one or more orders' : implode('; ', $orders);
+
+        if (count($itemIds) === 1) {
+            $who = $codes === [] ? 'This item' : 'Item '.$codes[0];
+
+            return $who.' can\'t be deleted because it has '.$orderBit.'. Mark it Inactive instead.';
+        }
+
+        return count($itemIds).' items'.$codeBit.' can\'t be deleted because they have '.$orderBit.'. Mark them Inactive instead.';
     }
 
     public function toggleInactive(int $id): void
@@ -1953,8 +2037,13 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
 
         <div class="desk-main-split">
             <div class="desk-main-body">
-                @if (session('status'))
-                    <div class="desk-flash" role="status">{{ session('status') }}</div>
+                @if (filled($listStatus) || session('status'))
+                    <div
+                        class="desk-flash"
+                        role="status"
+                        data-flash-repeat="1"
+                        wire:key="items-list-status-{{ $listStatusTick }}"
+                    >{{ filled($listStatus) ? $listStatus : session('status') }}</div>
                 @endif
 
                 <div class="desk-toolbar items-toolbar" wire:ignore>

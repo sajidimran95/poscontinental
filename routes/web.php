@@ -7,6 +7,7 @@ use App\Http\Controllers\DeliveryApp\DeliveryAppController;
 use App\Http\Controllers\DeliveryApp\DeliveryAuthController;
 use App\Http\Controllers\DeliveryApp\DeliveryPwaController;
 use App\Http\Controllers\DocumentPdfController;
+use App\Http\Controllers\EdiInvoiceController;
 use App\Http\Controllers\EcommerceLicenseFileController;
 use App\Http\Controllers\DocumentTabController;
 use App\Http\Controllers\MsaSalesFileController;
@@ -235,6 +236,8 @@ Route::middleware(['auth', 'feature'])->group(function () {
     Volt::route('sales/invoices', 'pages.sales.invoices.index')->name('sales.invoices.index');
     Route::get('sales/invoices/{invoice}/pdf', [DocumentPdfController::class, 'invoice'])
         ->name('sales.invoices.pdf');
+    Route::get('sales/invoices/{invoice}/edi-invoice', [EdiInvoiceController::class, 'download'])
+        ->name('sales.invoices.edi');
     Route::get('sales/invoices/{invoice}/pick-list', [DocumentPdfController::class, 'invoicePickList'])
         ->name('sales.invoices.pick-list');
     Route::post('sales/invoices/{invoice}/email', [DocumentPdfController::class, 'emailInvoice'])

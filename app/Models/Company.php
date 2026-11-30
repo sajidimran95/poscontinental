@@ -27,6 +27,7 @@ class Company extends Model
         'ecommerce_phone', 'ecommerce_email', 'ecommerce_hours',
         'ecommerce_nav_category_ids',
         'print_secondary_invoice_with_item_barcodes',
+        'edi_vendor_name',
     ];
 
     protected function casts(): array

@@ -70,6 +70,11 @@ class Invoice extends Model
         return $this->belongsTo(Customer::class);
     }
 
+    public function company(): BelongsTo
+    {
+        return $this->belongsTo(Company::class);
+    }
+
     public function payments(): HasMany
     {
         return $this->hasMany(InvoicePayment::class);

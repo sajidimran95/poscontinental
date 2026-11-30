@@ -12,6 +12,7 @@
                     </div>
                     <div class="desk-modal-head-actions">
                         <a href="{{ route('sales.invoices.pdf', $modalInvoice) }}" class="desk-btn desk-btn-sm" target="_blank">Print PDF</a>
+                        <a href="{{ route('sales.invoices.edi', $modalInvoice) }}" class="desk-btn desk-btn-sm">EDI Invoice</a>
                         <button type="button" wire:click="$set('showEmailForm', true)" class="desk-btn desk-btn-sm">Email</button>
                         <button type="button" wire:click="closeModal" class="desk-modal-close" aria-label="Close">×</button>
                     </div>

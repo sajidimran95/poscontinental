@@ -41,6 +41,8 @@ new #[Layout('layouts.app'), Title('Company Settings')] class extends Component
 
     public bool $print_secondary_invoice_with_item_barcodes = false;
 
+    public string $edi_vendor_name = '';
+
     public string $statusMessage = '';
 
     public function mount(): void
@@ -74,6 +76,7 @@ new #[Layout('layouts.app'), Title('Company Settings')] class extends Component
         $this->transmitter_account_number = (string) ($company?->transmitter_account_number ?? '');
         $this->is_active = (bool) ($company?->is_active ?? true);
         $this->print_secondary_invoice_with_item_barcodes = (bool) ($company?->print_secondary_invoice_with_item_barcodes ?? false);
+        $this->edi_vendor_name = (string) ($company?->edi_vendor_name ?: strtoupper((string) ($company?->name ?? '')));
     }
 
     public function save(): void
@@ -97,6 +100,7 @@ new #[Layout('layouts.app'), Title('Company Settings')] class extends Component
             'transmitter_account_number' => ['nullable', 'string', 'max:20', 'regex:/^[0-9]*$/'],
             'is_active' => ['boolean'],
             'print_secondary_invoice_with_item_barcodes' => ['boolean'],
+            'edi_vendor_name' => ['nullable', 'string', 'max:30'],
         ], [
             'fein_no.required' => 'Company FEIN is required for MSA tobacco filing.',
             'fein_no.regex' => 'FEIN must be digits (dashes allowed).',
@@ -152,6 +156,7 @@ new #[Layout('layouts.app'), Title('Company Settings')] class extends Component
                 : null,
             'is_active' => $this->is_active,
             'print_secondary_invoice_with_item_barcodes' => $this->print_secondary_invoice_with_item_barcodes,
+            'edi_vendor_name' => $this->edi_vendor_name !== '' ? $this->edi_vendor_name : null,
         ]);
 
         session(['company_name' => $company->name]);
@@ -303,6 +308,11 @@ new #[Layout('layouts.app'), Title('Company Settings')] class extends Component
             <p class="stamp-inv-hint" style="margin-top:0;">
                 Matches the Continental invoice templates. Choose one layout; print never mixes both.
             </p>
+            <label class="stamp-inv-field">
+                <span>EDI invoice vendor name</span>
+                <input type="text" wire:model.blur="edi_vendor_name" class="desk-input" maxlength="30" />
+                <small class="item-hint" style="display:block;margin-top:.25rem;color:#64748b;">Name sent in the "A" record of EDI invoices (max 30 characters). Defaults to the company name.</small>
+            </label>
             <label class="stamp-inv-field" style="display:flex;align-items:flex-start;gap:.75rem;cursor:pointer;padding:.25rem 0 0.75rem;">
                 <input type="checkbox" wire:model="print_secondary_invoice_with_item_barcodes" style="margin-top:.35rem;width:1.15rem;height:1.15rem;" />
                 <span>

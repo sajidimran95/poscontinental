@@ -65,6 +65,14 @@ class Invoice extends Model
             ?? $this->voidedSalesOrder?->order_number;
     }
 
+    /**
+     * Customer-facing invoice # (strips desktop PC# prefix; DB value stays prefixed).
+     */
+    public function displayNumber(): string
+    {
+        return \App\Support\DesktopDocumentNumber::display($this->invoice_number);
+    }
+
     public function customer(): BelongsTo
     {
         return $this->belongsTo(Customer::class);
@@ -76,6 +84,13 @@ class Invoice extends Model
     }
 
     public function payments(): HasMany
+    {
+        // Active (non-voided) payments — used for totals / balance.
+        return $this->hasMany(InvoicePayment::class)->whereNull('voided_at');
+    }
+
+    /** All payment rows including void history. */
+    public function allPayments(): HasMany
     {
         return $this->hasMany(InvoicePayment::class);
     }
@@ -102,7 +117,7 @@ class Invoice extends Model
         }
 
         if ($this->relationLoaded('payments')) {
-            return (float) $this->payments->sum('amount');
+            return (float) $this->payments->whereNull('voided_at')->sum('amount');
         }
 
         return (float) $this->payments()->sum('amount');

@@ -34,6 +34,7 @@ new #[Layout('layouts.pos-login'), Title('Sign in')] class extends Component
         $this->form->authenticate();
 
         Session::regenerate();
+        $this->form->invalidateOtherDeviceSessions();
 
         $this->redirectIntended(default: route('home', absolute: false), navigate: true);
     }

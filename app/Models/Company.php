@@ -20,6 +20,7 @@ class Company extends Model
         'mail_mailer', 'mail_host', 'mail_port', 'mail_username', 'mail_password',
         'mail_encryption', 'mail_from_address', 'mail_from_name',
         'allow_negative_stock',
+        'allow_rtv_oversell',
         'japs_ai_enabled', 'japs_ai_api_key', 'japs_ai_model', 'japs_ai_widget_enabled',
         'japs_ai_digest_enabled', 'japs_ai_match_tolerance',
         'shipping_latitude', 'shipping_longitude',
@@ -35,6 +36,7 @@ class Company extends Model
         return [
             'is_active' => 'boolean',
             'allow_negative_stock' => 'boolean',
+            'allow_rtv_oversell' => 'boolean',
             'mail_password' => 'encrypted',
             'japs_ai_enabled' => 'boolean',
             'japs_ai_api_key' => 'encrypted',
@@ -75,6 +77,12 @@ class Company extends Model
     public function allowsNegativeStock(): bool
     {
         return (bool) ($this->allow_negative_stock ?? true);
+    }
+
+    /** When true, Return to Vendor may reduce stock below zero. */
+    public function allowsRtvOversell(): bool
+    {
+        return (bool) ($this->allow_rtv_oversell ?? false);
     }
 
     /**

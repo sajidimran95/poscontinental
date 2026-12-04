@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <title>Invoice {{ $invoice->invoice_number }}</title>
+    <title>Invoice {{ $invoice->displayNumber() }}</title>
     <style>
         @page { size: letter; margin: 2.22in 0.40in 0.40in 0.40in; }
         * { box-sizing: border-box; }
@@ -204,7 +204,7 @@
         : preg_replace('/^Tel:\s*/i', '', (string) ($companyTel ?? $company?->phone ?? ''));
     $email = trim((string) ($companyEmail ?? $company?->email ?? ''));
     $logoPath = $logoPath ?? null;
-    $invoiceNo = (string) $invoice->invoice_number;
+    $invoiceNo = $invoice->displayNumber();
     $invoiceDate = optional($invoice->invoice_date)?->format('m/d/Y') ?: '';
 
     $billName = $order?->bill_to_name ?: ($invoice->customer?->company_name ?: '');

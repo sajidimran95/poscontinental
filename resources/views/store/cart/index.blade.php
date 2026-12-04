@@ -1,9 +1,8 @@
 @extends('store.layouts.store')
 @section('title', 'Cart')
 @section('content')
+@include('store.partials.page_hero', ['eyebrow' => 'Your order', 'title' => 'Your cart', 'sub' => 'Review case quantities before you check out. Pricing reflects your account tier.', 'img' => 2, 'crumbs' => [['Cart', null]], 'chips' => [$lines->count().' line items', 'Secure checkout']])
 <div class="max-w-[1400px] mx-auto px-4 py-10 md:py-12">
-    <p class="text-[11px] uppercase tracking-[0.18em] text-black/40 font-bold mb-2">Bag</p>
-    <h1 class="text-3xl md:text-4xl font-extrabold mb-8">Your cart</h1>
 
     @if($lines->isEmpty())
         <div class="rounded-xl bg-white border border-line p-12 text-center">
@@ -67,6 +66,19 @@
                     @endif
                     <a href="{{ route('ecommerce.checkout') }}" class="block text-center rounded-full bg-ink text-white py-3.5 text-sm font-semibold hover:bg-black transition">Checkout</a>
                     <a href="{{ route('ecommerce.shop') }}" class="block text-center text-sm font-semibold text-brand">Continue shopping</a>
+                    @if($customer)
+                        <details class="gc-savelist">
+                            <summary>
+                                <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>
+                                Save this cart as an order list
+                            </summary>
+                            <form method="post" action="{{ route('ecommerce.lists.from_cart') }}" class="flex gap-2 mt-3">
+                                @csrf
+                                <input name="name" required maxlength="80" placeholder="e.g. Weekly tobacco" class="flex-1 min-w-0 border border-line rounded-xl px-3 py-2.5 text-sm">
+                                <button class="rounded-xl bg-[#0a1a33] text-white px-4 text-sm font-bold hover:bg-[#13294b]">Save</button>
+                            </form>
+                        </details>
+                    @endif
                 </div>
             </aside>
         </div>

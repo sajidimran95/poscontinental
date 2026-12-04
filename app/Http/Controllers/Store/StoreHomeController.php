@@ -9,10 +9,17 @@ use App\Support\Store\StorePromotions;
 
 class StoreHomeController extends StoreController
 {
-    /** Site root: storefront when the online store is on, otherwise the POS login. */
+    /**
+     * Site root: POS login while the online store is off. When it is on, signed-in
+     * customers get the storefront and everyone else the wholesale login landing.
+     */
     public function root()
     {
-        return StoreContext::enabled() ? $this->index() : redirect('/login');
+        if (! StoreContext::enabled()) {
+            return redirect('/login');
+        }
+
+        return $this->customer() ? $this->index() : view('store.auth.login');
     }
 
     public function index()
@@ -25,15 +32,23 @@ class StoreHomeController extends StoreController
         $featuredItems = $base()->whereRaw('(items.quantity_in_stock - items.allocated_qty) > 0')
             ->whereNotNull('last_sold_at')
             ->orderByDesc('last_sold_at')
-            ->limit(8)
+            ->limit(16)
             ->get();
         if ($featuredItems->isEmpty()) {
-            $featuredItems = $base()->orderByDesc('id')->limit(8)->get();
+            $featuredItems = $base()->orderByDesc('id')->limit(16)->get();
         }
 
-        $newItems = $base()->newItems()->orderByDesc('created_at')->limit(8)->get();
+        // Products picked as "Featured" in the ecom admin lead the featured rail.
+        $pickedIds = StoreCatalog::featuredIds($companyId);
+        if ($pickedIds) {
+            $picked = $base()->whereIn('items.id', $pickedIds)->get()
+                ->sortBy(fn (Item $i) => array_search((int) $i->id, $pickedIds, true))->values();
+            $featuredItems = $picked->concat($featuredItems->whereNotIn('id', $picked->pluck('id')))->take(16)->values();
+        }
+
+        $newItems = $base()->newItems()->orderByDesc('created_at')->limit(16)->get();
         if ($newItems->isEmpty()) {
-            $newItems = $base()->orderByDesc('id')->limit(8)->get();
+            $newItems = $base()->orderByDesc('id')->limit(16)->get();
         }
 
         $bestIds = StoreCatalog::bestSellerIds($companyId);

@@ -1,12 +1,20 @@
 # Sales Rep Mobile API (Section 11.9)
 
-**Version:** 1.1.1  
-**Last updated:** 2026-08-04  
+**Version:** 1.2.0  
+**Last updated:** 2026-11-24  
 
 Related files:
 
 - [sales-rep-examples.json](./sales-rep-examples.json) — sample bodies  
 - [sales-rep-openapi.json](./sales-rep-openapi.json) — OpenAPI 3  
+- `config/sales_app_api.php` — **fixed API field names ↔ local DB columns** (per project)
+
+### Multi-project rule (Sales App)
+
+- App always uses the **same API JSON keys** (`order_number`, `item_code`, `available_qty`, `brand`, …).
+- Each site keeps its **own DB / POS field names** unchanged.
+- Only `config/sales_app_api.php` maps API key → local column (example: API `order_number` → local `pos_order` on another project).
+- Point the app at `{DOMAIN}/api/rep` — then `GET /handshake` confirms the API is active.
 
 ---
 
@@ -45,6 +53,7 @@ REP_API_BASE = https://www.poscontinentalwholesale.test/api/rep
 
 | Action | Method | Full URL (local Laragon) |
 |--------|--------|---------------------------|
+| Handshake / ping | GET | `https://www.poscontinentalwholesale.test/api/rep/handshake` |
 | Login | POST | `https://www.poscontinentalwholesale.test/api/rep/login` |
 | Profile | GET | `https://www.poscontinentalwholesale.test/api/rep/me` |
 | Logout | POST | `https://www.poscontinentalwholesale.test/api/rep/logout` |

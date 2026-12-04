@@ -35,6 +35,7 @@ return Application::configure(basePath: dirname(__DIR__))
             \App\Http\Middleware\ServerTimingHeader::class,
             \App\Http\Middleware\EnsureDesktopSetup::class,
         ], append: [
+            \Illuminate\Session\Middleware\AuthenticateSession::class,
             \App\Http\Middleware\CaptureUserTimezone::class,
             \App\Http\Middleware\EagerLoadAuthenticatedUser::class,
         ]);

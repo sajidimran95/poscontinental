@@ -20,6 +20,7 @@
 /public/storage
 /storage/*.key
 /storage/pail
+/storage/framework/lsp-*.php
 /vendor
 _ide_helper.php
 Homestead.json
@@ -38,3 +39,8 @@ Open api.txt
 *_api_key*
 *apikey*.txt
 /production sql
+
+# Local project archives (too large for GitHub)
+*.zip
+poscontinentalwholesale.zip
+poscontinentalwholesale1.zip

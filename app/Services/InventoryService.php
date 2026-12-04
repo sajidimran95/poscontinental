@@ -362,9 +362,12 @@ class InventoryService
                 }
 
                 $onHand = (float) $item->quantity_in_stock;
-                if ($qty > $onHand + 0.0001) {
+                $company = StockPolicy::company(
+                    $rtv->relationLoaded('company') ? $rtv->company : Company::query()->find($rtv->company_id)
+                );
+                if ($qty > $onHand + 0.0001 && ! StockPolicy::allowsRtvOversell($company)) {
                     throw \Illuminate\Validation\ValidationException::withMessages([
-                        'rtv' => $item->item_code.' RTV qty ('.number_format($qty, 2).') exceeds on-hand stock ('.number_format($onHand, 2).').',
+                        'rtv' => $item->item_code.' RTV qty ('.number_format($qty, 2).') exceeds on-hand stock ('.number_format($onHand, 2).'). Turn on File → RTV Overselling to allow returns above stock.',
                     ]);
                 }
                 $newQty = $onHand - $qty;

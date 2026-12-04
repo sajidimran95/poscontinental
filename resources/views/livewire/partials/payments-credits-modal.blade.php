@@ -104,12 +104,27 @@
                         </div>
 
                         <div class="pc-top-right">
+                            @php
+                                // Live preview while editing Trade Discount / Freight / Misc (before Save).
+                                $pcLiveTrade = ($isGroupPay ?? false)
+                                    ? (float) $pcShown->sum('trade_discount')
+                                    : (float) str_replace([',', '$'], '', (string) ($pc_trade_discount !== '' ? $pc_trade_discount : $pcShown->sum('trade_discount')));
+                                $pcLiveFreight = ($isGroupPay ?? false)
+                                    ? (float) $pcShown->sum('freight')
+                                    : (float) str_replace([',', '$'], '', (string) ($pc_freight !== '' ? $pc_freight : $pcShown->sum('freight')));
+                                $pcLiveMisc = ($isGroupPay ?? false)
+                                    ? (float) $pcShown->sum('miscellaneous')
+                                    : (float) str_replace([',', '$'], '', (string) ($pc_miscellaneous !== '' ? $pc_miscellaneous : $pcShown->sum('miscellaneous')));
+                                $pcLiveTotal = ($isGroupPay ?? false)
+                                    ? (float) $pcShown->sum('invoice_total')
+                                    : (float) ($pcNewTotal ?? $pcShown->sum('invoice_total'));
+                            @endphp
                             <div class="pc-sum-row"><span>Subtotal</span><strong>${{ number_format((float) $pcShown->sum('subtotal'), 2) }}</strong></div>
                             <div class="pc-sum-row"><span>Total Qty</span><strong>{{ number_format($pcQty, 2) }}</strong></div>
-                            <div class="pc-sum-row"><span>Trade Discount</span><strong>${{ number_format((float) $pcShown->sum('trade_discount'), 2) }}</strong></div>
-                            <div class="pc-sum-row"><span>Freight</span><strong>${{ number_format((float) $pcShown->sum('freight'), 2) }}</strong></div>
-                            <div class="pc-sum-row"><span>Miscellaneous</span><strong>${{ number_format((float) $pcShown->sum('miscellaneous'), 2) }}</strong></div>
-                            <div class="pc-sum-row pc-sum-total"><span>Total</span><strong>${{ number_format((float) $pcShown->sum('invoice_total'), 2) }}</strong></div>
+                            <div @class(['pc-sum-row', 'pc-sum-changed' => abs(($pcDelta ?? 0)) >= 0.005])><span>Trade Discount</span><strong>${{ number_format($pcLiveTrade, 2) }}</strong></div>
+                            <div @class(['pc-sum-row', 'pc-sum-changed' => abs(($pcDelta ?? 0)) >= 0.005])><span>Freight</span><strong>${{ number_format($pcLiveFreight, 2) }}</strong></div>
+                            <div @class(['pc-sum-row', 'pc-sum-changed' => abs(($pcDelta ?? 0)) >= 0.005])><span>Miscellaneous</span><strong>${{ number_format($pcLiveMisc, 2) }}</strong></div>
+                            <div @class(['pc-sum-row', 'pc-sum-total', 'pc-sum-changed' => abs(($pcDelta ?? 0)) >= 0.005])><span>Total</span><strong>${{ number_format($pcLiveTotal, 2) }}</strong></div>
                         </div>
                     </div>
 
@@ -174,9 +189,9 @@
                                 </thead>
                                 <tbody>
                                     @php
-                                        $pcPayments = $pcShown->flatMap(fn ($i) => $i->payments);
+                                        $pcPayments = $pcShown->flatMap(fn ($i) => $i->relationLoaded('allPayments') ? $i->allPayments : $i->payments)->sortBy('id')->values();
                                         $returnedCheckIds = $pcPayments
-                                            ->filter(fn ($rp) => \App\Models\InvoicePayment::isReturnedCheckMethod($rp->payment_method))
+                                            ->filter(fn ($rp) => ! $rp->voided_at && \App\Models\InvoicePayment::isReturnedCheckMethod($rp->payment_method))
                                             ->map(fn ($rp) => preg_match('/#(\d+)/', (string) $rp->comments, $m) ? (int) $m[1] : 0)
                                             ->filter()
                                             ->values()
@@ -184,42 +199,57 @@
                                     @endphp
                                     @foreach ($pcPayments as $p)
                                         @php
+                                            $pIsVoided = (bool) $p->voided_at;
                                             $pIsCheck = \App\Models\InvoicePayment::isCheckMethod($p->payment_method);
                                             $pIsReturnLine = \App\Models\InvoicePayment::isReturnedCheckMethod($p->payment_method);
-                                            $pWasReturned = $pIsCheck && in_array((int) $p->id, $returnedCheckIds, true);
+                                            $pWasReturned = ! $pIsVoided && $pIsCheck && in_array((int) $p->id, $returnedCheckIds, true);
                                         @endphp
-                                        <tr class="pc-row-saved">
+                                        <tr @class(['pc-row-saved', 'pc-row-voided' => $pIsVoided])>
                                             <td>{{ optional($p->payment_date)?->format('n/j/Y') }}</td>
                                             <td>{{ $p->payment_method }}</td>
                                             <td class="desk-num">{{ $p->check_number ?: '—' }}</td>
-                                            <td class="desk-money">${{ number_format((float) $p->amount, 2) }}</td>
+                                            <td class="desk-money">@if ($pIsVoided)<s>${{ number_format((float) $p->amount, 2) }}</s>@else${{ number_format((float) $p->amount, 2) }}@endif</td>
                                             <td>
-                                                @if ($pIsReturnLine)
-                                                    <span class="pc-returned-tag">Returned</span>
-                                                @elseif ($pWasReturned)
-                                                    <span class="pc-returned-tag">Bounced</span>
+                                                @if ($pIsVoided)
+                                                    <span class="pc-voided-tag">VOIDED</span>
+                                                    {{ $p->void_note ?: 'Payment voided' }}
+                                                    · {{ optional($p->voided_at)?->format('n/j/Y g:i A') }}
+                                                    @if ($p->voidedBy)
+                                                        · {{ $p->voidedBy->name }}
+                                                    @endif
+                                                    @if ($p->comments)
+                                                        <span class="pc-voided-orig">{{ $p->comments }}</span>
+                                                    @endif
                                                 @else
-                                                    <span class="pc-saved-tag">Saved</span>
-                                                @endif
-                                                {{ $p->comments }}
-                                                @if ($pIsCheck && ! $pWasReturned)
+                                                    @if ($pIsReturnLine)
+                                                        <span class="pc-returned-tag">Returned</span>
+                                                    @elseif ($pWasReturned)
+                                                        <span class="pc-returned-tag">Bounced</span>
+                                                    @else
+                                                        <span class="pc-saved-tag">Saved</span>
+                                                    @endif
+                                                    {{ $p->comments }}
+                                                    @if ($pIsCheck && ! $pWasReturned)
+                                                        <button
+                                                            type="button"
+                                                            class="pc-row-return"
+                                                            wire:click="returnSavedCheck({{ $p->id }})"
+                                                            wire:confirm="Return check #{{ $p->check_number ?: $p->id }} (${{ number_format((float) $p->amount, 2) }})? The invoice will owe this amount again plus a ${{ number_format(\App\Models\InvoicePayment::RETURNED_CHECK_FEE, 2) }} returned-check fee (Miscellaneous)."
+                                                            title="Return check (bounced)"
+                                                        >Return Check</button>
+                                                    @endif
+                                                    @php
+                                                        $pcVoidMsg = $pIsReturnLine
+                                                            ? 'Undo this returned check? The check counts as paid again and the returned-check fee is removed.'
+                                                            : 'Void this payment of $'.number_format((float) $p->amount, 2).'? The invoice will owe this amount again.';
+                                                    @endphp
                                                     <button
                                                         type="button"
-                                                        class="pc-row-return"
-                                                        wire:click="returnSavedCheck({{ $p->id }})"
-                                                        wire:confirm="Return check #{{ $p->check_number ?: $p->id }} (${{ number_format((float) $p->amount, 2) }})? The invoice will owe this amount again plus a ${{ number_format(\App\Models\InvoicePayment::RETURNED_CHECK_FEE, 2) }} returned-check fee (Miscellaneous)."
-                                                        title="Return check (bounced)"
-                                                    >Return Check</button>
+                                                        class="pc-row-remove"
+                                                        x-on:click.prevent="if (confirm(@js($pcVoidMsg))) $wire.removeSavedPayment({{ (int) $p->id }})"
+                                                        title="{{ $pIsReturnLine ? 'Undo returned check' : 'Void payment' }}"
+                                                    >{{ $pIsReturnLine ? 'Undo' : 'Void' }}</button>
                                                 @endif
-                                                <button
-                                                    type="button"
-                                                    class="pc-row-remove"
-                                                    wire:click="removeSavedPayment({{ $p->id }})"
-                                                    wire:confirm="{{ $pIsReturnLine
-                                                        ? 'Undo this returned check? The check counts as paid again and the returned-check fee is removed.'
-                                                        : 'Void this payment of $'.number_format((float) $p->amount, 2).'? The invoice will owe this amount again.' }}"
-                                                    title="{{ $pIsReturnLine ? 'Undo returned check' : 'Void payment' }}"
-                                                >{{ $pIsReturnLine ? 'Undo' : 'Void' }}</button>
                                             </td>
                                         </tr>
                                     @endforeach
@@ -402,15 +432,15 @@
                         <div class="pc-totals">
                             <div class="pc-sum-row pc-adj-row" title="Subtracted from the invoice total">
                                 <label for="pc_trade_discount">Trade Discount</label>
-                                <span class="pc-adj-ctl">$<input id="pc_trade_discount" type="text" inputmode="decimal" wire:model.live.debounce.500ms="pc_trade_discount" class="so-input pc-adj-input" placeholder="0.00" autocomplete="off" /></span>
+                                <span class="pc-adj-ctl">$<input id="pc_trade_discount" type="text" inputmode="decimal" wire:model.live="pc_trade_discount" class="so-input pc-adj-input" placeholder="0.00" autocomplete="off" /></span>
                             </div>
                             <div class="pc-sum-row pc-adj-row" title="Added to the invoice total">
                                 <label for="pc_freight">Freight</label>
-                                <span class="pc-adj-ctl">$<input id="pc_freight" type="text" inputmode="decimal" wire:model.live.debounce.500ms="pc_freight" class="so-input pc-adj-input" placeholder="0.00" autocomplete="off" /></span>
+                                <span class="pc-adj-ctl">$<input id="pc_freight" type="text" inputmode="decimal" wire:model.live="pc_freight" class="so-input pc-adj-input" placeholder="0.00" autocomplete="off" /></span>
                             </div>
                             <div class="pc-sum-row pc-adj-row" title="Added to the invoice total">
                                 <label for="pc_miscellaneous">Miscellaneous</label>
-                                <span class="pc-adj-ctl">$<input id="pc_miscellaneous" type="text" inputmode="decimal" wire:model.live.debounce.500ms="pc_miscellaneous" class="so-input pc-adj-input" placeholder="0.00" autocomplete="off" /></span>
+                                <span class="pc-adj-ctl">$<input id="pc_miscellaneous" type="text" inputmode="decimal" wire:model.live="pc_miscellaneous" class="so-input pc-adj-input" placeholder="0.00" autocomplete="off" /></span>
                             </div>
                             @php
                                 $savedPayShown = round((float) $previewPayments - (float) $draftPayTotal, 2);

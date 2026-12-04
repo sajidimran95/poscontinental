@@ -9,18 +9,8 @@
     $onSale = $compare && $compare > $price;
 @endphp
 
+@include('store.partials.page_hero', ['slim' => true, 'eyebrow' => 'Wholesale item', 'title' => $product->category_name ?: 'Product details', 'img' => 1, 'crumbs' => array_values(array_filter([['Shop', route('ecommerce.shop')], $product->category_id ? [$product->category_name, route('ecommerce.category', $product->category_id)] : null, [\Illuminate\Support\Str::limit($product->name, 48), null]]))])
 <div class="max-w-[1400px] mx-auto px-4 py-8 md:py-10">
-    <nav class="text-xs text-black/40 mb-5 flex flex-wrap gap-2">
-        <a href="{{ url('/') }}" class="hover:text-brand">Home</a>
-        <span>/</span>
-        <a href="{{ route('ecommerce.shop') }}" class="hover:text-brand">Shop</a>
-        @if($product->category_id)
-            <span>/</span>
-            <a href="{{ route('ecommerce.category', $product->category_id) }}" class="hover:text-brand">{{ $product->category_name }}</a>
-        @endif
-        <span>/</span>
-        <span class="text-ink">{{ $product->name }}</span>
-    </nav>
 
     <div class="grid lg:grid-cols-2 gap-8 lg:gap-12">
         <div>
@@ -83,10 +73,10 @@
                             aria-label="Increase quantity">+</button>
                 </div>
 
-                <button type="submit" class="rounded-lg bg-[#e53935] text-white px-8 py-3 text-sm font-semibold hover:bg-[#c62828] transition">
+                <button type="submit" class="rounded-lg bg-[#c8102e] text-white px-8 py-3 text-sm font-semibold hover:bg-[#a50d26] transition">
                     Add to Cart
                 </button>
-                <button type="submit" name="buy_now" value="1" class="rounded-lg bg-[#c62828] text-white px-6 py-3 text-sm font-semibold hover:bg-[#3b0d0d] transition">
+                <button type="submit" name="buy_now" value="1" class="rounded-lg bg-[#a50d26] text-white px-6 py-3 text-sm font-semibold hover:bg-[#0e2240] transition">
                     Buy Now
                 </button>
             </form>

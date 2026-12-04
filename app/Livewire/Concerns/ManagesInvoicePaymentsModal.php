@@ -63,6 +63,7 @@ trait ManagesInvoicePaymentsModal
                     'salesOrder.salesRep',
                     'salesOrder.paymentTerm',
                     'payments',
+                    'allPayments.voidedBy',
                     'credits.creditMemo.salesOrder',
                 ])
                 ->find($this->modalInvoiceId)
@@ -154,6 +155,7 @@ trait ManagesInvoicePaymentsModal
                 'salesOrder.paymentTerm',
                 'salesOrder.lines',
                 'payments',
+                'allPayments.voidedBy',
                 'credits.creditMemo.salesOrder',
             ])
             ->where('company_id', auth()->user()->company_id)
@@ -332,7 +334,12 @@ trait ManagesInvoicePaymentsModal
      */
     protected function pcAdjustDelta(Invoice $invoice): float
     {
-        if ((int) $this->modalInvoiceId !== (int) $invoice->id || $this->pc_trade_discount === '' && $this->pc_freight === '' && $this->pc_miscellaneous === '') {
+        if ((int) $this->modalInvoiceId !== (int) $invoice->id) {
+            return 0.0;
+        }
+
+        // All three empty => no pending edit (loaded values are always "0.00", never "").
+        if ($this->pc_trade_discount === '' && $this->pc_freight === '' && $this->pc_miscellaneous === '') {
             return 0.0;
         }
 
@@ -666,19 +673,24 @@ trait ManagesInvoicePaymentsModal
             return;
         }
 
-        $ok = InvoicePayment::query()
+        $payment = InvoicePayment::query()
             ->whereKey($paymentId)
             ->whereIn('invoice_id', $this->modalGroupIds())
-            ->exists();
-        if (! $ok) {
+            ->first();
+        if (! $payment) {
             session()->flash('status', 'Payment not found on this invoice.');
+
+            return;
+        }
+        if ($payment->voided_at) {
+            session()->flash('status', 'This payment is already voided.');
 
             return;
         }
 
         try {
             $amount = app(\App\Services\InvoicePaymentReversalService::class)
-                ->removePayment($paymentId, (int) auth()->user()->company_id);
+                ->removePayment($paymentId, (int) auth()->user()->company_id, (int) auth()->id());
         } catch (\Throwable $e) {
             report($e);
             session()->flash('status', 'Could not remove payment. '.$e->getMessage());

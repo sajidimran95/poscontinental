@@ -99,7 +99,7 @@ class DocumentPdfService
             'company' => $company,
             'logoPath' => $logoPath,
             ...$this->letterhead($company),
-            'barcodeValue' => (string) $invoice->invoice_number,
+            'barcodeValue' => $invoice->displayNumber(),
             'includeSecondaryBarcodeCopy' => $includeSecondaryBarcodeCopy,
         ]);
     }
@@ -268,7 +268,7 @@ class DocumentPdfService
 
     public function downloadInvoice(Invoice $invoice): Response
     {
-        return $this->invoicePdf($invoice)->download('invoice-'.$invoice->invoice_number.'.pdf');
+        return $this->invoicePdf($invoice)->download('invoice-'.$invoice->displayNumber().'.pdf');
     }
 
     public function downloadCreditMemo(CreditMemo $memo): Response
@@ -276,12 +276,14 @@ class DocumentPdfService
         return $this->creditMemoPdf($memo)->download('credit-memo-'.$memo->memo_number.'.pdf');
     }
 
-    public function streamInvoice(Invoice $invoice): StreamedResponse
+    public function streamInvoice(Invoice $invoice): Response
     {
-        return $this->streamDownload(
-            $this->invoicePdf($invoice),
-            'invoice-'.$invoice->invoice_number.'.pdf'
-        );
+        $filename = 'invoice-'.$invoice->displayNumber().'.pdf';
+
+        return response($this->invoicePdf($invoice)->output(), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'inline; filename="'.$filename.'"',
+        ]);
     }
 
     /**
@@ -399,7 +401,7 @@ class DocumentPdfService
     {
         $pdf = $this->salesOrderInvoiceStylePdf($order, $user);
         $name = $order->invoice
-            ? 'invoice-'.$order->invoice->invoice_number.'.pdf'
+            ? 'invoice-'.$order->invoice->displayNumber().'.pdf'
             : 'sales-order-'.$order->order_number.'.pdf';
 
         return $pdf->stream($name);
@@ -513,15 +515,16 @@ class DocumentPdfService
     public function emailInvoice(Invoice $invoice, string $recipient, User $user, ?string $subject = null): void
     {
         CompanyMailConfig::apply($user->company);
-        $subject = $subject ?: 'Invoice '.$invoice->invoice_number;
+        $invoiceLabel = $invoice->displayNumber();
+        $subject = $subject ?: 'Invoice '.$invoiceLabel;
         $pdf = $this->invoicePdf($invoice, $user);
 
         Mail::html(
-            '<p>Please find attached invoice <strong>'.$invoice->invoice_number.'</strong>.</p>',
-            function ($message) use ($recipient, $subject, $pdf, $invoice) {
+            '<p>Please find attached invoice <strong>'.$invoiceLabel.'</strong>.</p>',
+            function ($message) use ($recipient, $subject, $pdf, $invoiceLabel) {
                 $message->to($recipient)
                     ->subject($subject)
-                    ->attachData($pdf->output(), 'invoice-'.$invoice->invoice_number.'.pdf', [
+                    ->attachData($pdf->output(), 'invoice-'.$invoiceLabel.'.pdf', [
                         'mime' => 'application/pdf',
                     ]);
             }
@@ -541,11 +544,11 @@ class DocumentPdfService
     {
         CompanyMailConfig::apply($user->company);
         $order->loadMissing(['invoice', 'customer']);
-        $label = $order->invoice?->invoice_number ?: ('SO-'.$order->order_number);
+        $label = $order->invoice?->displayNumber() ?: ('SO-'.$order->order_number);
         $subject = $subject ?: 'Invoice '.$label;
         $pdf = $this->salesOrderPdf($order, $user);
         $filename = $order->invoice
-            ? 'invoice-'.$order->invoice->invoice_number.'.pdf'
+            ? 'invoice-'.$order->invoice->displayNumber().'.pdf'
             : 'invoice-so-'.$order->order_number.'.pdf';
 
         Mail::html(

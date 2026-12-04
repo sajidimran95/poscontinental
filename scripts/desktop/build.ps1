@@ -58,6 +58,21 @@ $env:COMPOSER_MIRROR_PATH_REPOS = "1"
 $staleBuild = Join-Path $root "vendor\nativephp\desktop\resources\build"
 if (Test-Path $staleBuild) { cmd /c "rmdir /s /q `"$staleBuild`"" }
 
+# electron-builder first deletes the last build's unpacked app. When another program still has one of
+# its files open, that fails half way through packaging, so check it here and say what to close.
+$unpacked = Join-Path $root "nativephp\electron\dist\win-unpacked"
+if (Test-Path $unpacked) {
+    cmd /c "rmdir /s /q `"$unpacked`" 2>nul"
+    if (Test-Path $unpacked) {
+        throw "Cannot delete $unpacked - a program still has a file in it open (a 'Continental Wholesale' started from that folder, an editor or the antivirus). Close it, or restart the PC, then run the build again."
+    }
+}
+
+$buildStarted = Get-Date
+$version = ""
+$versionLine = Get-Content ".env.desktop" | Select-String -Pattern '^NATIVEPHP_APP_VERSION=(.*)$' | Select-Object -First 1
+if ($versionLine) { $version = $versionLine.Matches[0].Groups[1].Value.Trim().Trim('"') }
+
 # The build bundles .env, so swap in the desktop one for the duration of the build.
 $backup = ".env.build-backup"
 if (Test-Path ".env") { Copy-Item ".env" $backup -Force }
@@ -72,10 +87,12 @@ finally {
     php artisan config:clear | Out-Null
 }
 
-# native:build can exit 0 after a failed npm / electron step, so check the result
+# native:build can exit 0 after a failed npm / electron step, so check the result:
+# only an installer of this version written by this build counts (not one left from an earlier build)
 $installer = Get-ChildItem (Join-Path $root "nativephp\electron\dist") -Filter "*-setup.exe" -ErrorAction SilentlyContinue |
+    Where-Object { $_.LastWriteTime -ge $buildStarted -and ($version -eq "" -or $_.Name -like "*-$version-setup.exe") } |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (-not $installer) { throw "No installer in nativephp/electron/dist - see the build output above (often a network error, just run again)." }
+if (-not $installer) { throw "No new installer for version $version in nativephp/electron/dist - the build failed, see the build output above (often a network error, just run again)." }
 New-Item -ItemType Directory -Force (Join-Path $root "dist") | Out-Null
 Copy-Item $installer.FullName (Join-Path $root "dist") -Force
 $installer = Get-Item (Join-Path (Join-Path $root "dist") $installer.Name)

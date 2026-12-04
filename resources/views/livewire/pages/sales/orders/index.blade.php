@@ -77,11 +77,14 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
     public function mount(): void
     {
         $today = now()->toDateString();
-        if ($this->dateFrom === '') {
-            $this->dateFrom = $this->favorite === 'today' ? now()->subDay()->toDateString() : $today;
-        }
-        if ($this->dateTo === '') {
-            $this->dateTo = $today;
+        // New Orders = every non-invoiced order (no date window by default).
+        if ($this->favorite !== 'new') {
+            if ($this->dateFrom === '') {
+                $this->dateFrom = $this->favorite === 'today' ? now()->subDay()->toDateString() : $today;
+            }
+            if ($this->dateTo === '') {
+                $this->dateTo = $today;
+            }
         }
         $this->restoreDeskDates();
         $this->bootDeskListColumns();
@@ -144,9 +147,14 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
             $this->dateFrom = now()->startOfMonth()->toDateString();
             $this->dateTo = $today;
         } elseif ($this->favorite === 'new') {
-            // New open orders: keep a short window so we do not scan the full history.
-            $this->dateFrom = now()->startOfMonth()->toDateString();
-            $this->dateTo = $today;
+            // New Orders: all orders that are not invoiced yet (any date).
+            $this->statusFilter = '';
+            $this->dateFrom = '';
+            $this->dateTo = '';
+            $this->rememberDeskDates();
+            $this->resetDeskList();
+
+            return;
         } elseif ($this->favorite === 'all') {
             // All open orders still defaults to this month; clear dates manually for full history.
             $this->dateFrom = now()->startOfMonth()->toDateString();
@@ -448,8 +456,17 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
                     ->whereRaw("UPPER(COALESCE(invoices.status, '')) = 'VOID'");
             });
 
+        // New Orders: only real sales orders (hide Credit Memo / other doc types).
+        if ($this->favorite === 'new') {
+            $query->where('order_type', 'Sales Order');
+        }
+
         // Today & Yesterday also lists processed orders (paid / not paid invoices).
-        $includeInvoiced = $this->favorite === 'today' && $this->statusFilter !== 'not_invoiced';
+        // Numeric order/invoice search also includes Invoiced rows (default list hides them).
+        $searchRaw = trim($this->search);
+        $searchingDocNumber = $searchRaw !== '' && preg_match('/^[0-9]{3,}$/', $searchRaw);
+        $includeInvoiced = ($this->favorite === 'today' && $this->statusFilter !== 'not_invoiced')
+            || $searchingDocNumber;
         if (! $includeInvoiced) {
             $query->where('status', '!=', 'Invoiced')
                 ->whereNotExists(function ($q) {
@@ -461,27 +478,35 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
         }
 
         $query
-            ->when($this->search !== '', function ($q) {
-                $raw = trim($this->search);
+            ->when($searchRaw !== '', function ($q) use ($searchRaw) {
+                $raw = $searchRaw;
                 $q->where(function ($inner) use ($raw) {
                     if (preg_match('/^[0-9]{3,}$/', $raw)) {
                         $prefix = $raw.'%';
                         $inner->where('order_number', 'like', $prefix)
-                            ->orWhereHas('invoice', fn ($inv) => $inv->where('invoice_number', 'like', $prefix));
+                            ->orWhere('order_number', 'like', '%-'.$raw)
+                            ->orWhereHas('invoice', function ($inv) use ($raw) {
+                                \App\Support\DesktopDocumentNumber::constrainSearch($inv, 'invoice_number', $raw);
+                            });
 
                         return;
                     }
                     $term = '%'.$raw.'%';
                     $inner->where('order_number', 'like', $term)
-                        ->orWhereHas('invoice', fn ($inv) => $inv->where('invoice_number', 'like', $term))
+                        ->orWhereHas('invoice', function ($inv) use ($raw) {
+                            \App\Support\DesktopDocumentNumber::constrainSearch($inv, 'invoice_number', $raw);
+                        })
                         ->orWhereHas('customer', fn ($c) => $c->where('customer_id', 'like', $term)
                             ->orWhere('company_name', 'like', $term)
                             ->orWhere('contact', 'like', $term)
                             ->orWhere('telephone', 'like', $term));
                 });
-            })
-            ->when($this->favorite === 'new', fn ($q) => $q->where('status', 'New'));
-        $this->constrainDeskDateColumn($query, 'order_date', $this->dateFrom, $this->dateTo);
+            });
+        // "New Orders" favorite = all non-invoiced (base query already excludes invoices).
+        // Doc-number search ignores the date window so older Invoiced/Received refs are findable.
+        if (! $searchingDocNumber) {
+            $this->constrainDeskDateColumn($query, 'order_date', $this->dateFrom, $this->dateTo);
+        }
         $query
             ->when($this->customerId !== '' && ctype_digit((string) $this->customerId), fn ($q) => $q->where('customer_id', (int) $this->customerId))
             ->when($this->createdByUserId !== '' && ctype_digit((string) $this->createdByUserId), function ($q) {
@@ -497,7 +522,7 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
         $this->applyDeskSort($query, 'order_date', 'desc');
 
         $listTitle = match ($this->favorite) {
-            'new' => 'Orders List (New)',
+            'new' => 'Orders List (Not Invoiced)',
             'not_invoiced' => 'Orders List (Not Invoiced)',
             'invoiced' => 'Invoice List',
             'month' => 'Orders List (This Month)',

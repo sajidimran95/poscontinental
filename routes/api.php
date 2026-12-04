@@ -6,8 +6,12 @@ use App\Http\Controllers\TeamChatAttachmentController;
 use App\Http\Controllers\Api\Rep\AuthController;
 use App\Http\Controllers\Api\Rep\CatalogController;
 use App\Http\Controllers\Api\Rep\CustomerController;
+use App\Http\Controllers\Api\Rep\HandshakeController;
 use App\Http\Controllers\Api\Rep\SalesOrderController;
+use App\Http\Controllers\Api\SaleV1\AuthController as SaleV1AuthController;
+use App\Http\Controllers\Api\SaleV1\PortalController as SaleV1PortalController;
 use App\Http\Middleware\EnsureSalesRepApi;
+use App\Support\ApiResponse;
 use App\Models\Customer;
 use App\Models\Item;
 use App\Models\SalesOrder;
@@ -38,12 +42,99 @@ Route::prefix('sync')->middleware(\App\Http\Middleware\SyncGzip::class)->group(f
 
 /*
 |--------------------------------------------------------------------------
+| Sales App domain probe (JapsPOS app: GET {domain}/api/v1/ping)
+|--------------------------------------------------------------------------
+*/
+Route::prefix('v1')->group(function () {
+    Route::get('/ping', [HandshakeController::class, 'ping']);
+
+    // JapsPOS Sales App paths → Continental sales_rep API (compat)
+    Route::prefix('sale')->group(function () {
+        Route::post('/auth/login', [SaleV1AuthController::class, 'login']);
+
+        Route::middleware(['auth:sanctum', EnsureSalesRepApi::class])->group(function () {
+            Route::get('/auth/me', [SaleV1AuthController::class, 'me']);
+            Route::post('/auth/logout', [SaleV1AuthController::class, 'logout']);
+            Route::post('/auth/logout-all', [SaleV1AuthController::class, 'logoutAll']);
+
+            Route::get('/dashboard', [SaleV1PortalController::class, 'dashboard']);
+            Route::get('/account', [SaleV1PortalController::class, 'account']);
+            Route::get('/locations', [SaleV1PortalController::class, 'locations']);
+            Route::post('/locations/current', [SaleV1PortalController::class, 'updateLocation']);
+            Route::post('/sync', [SaleV1PortalController::class, 'sync']);
+
+            Route::get('/orders', [SaleV1PortalController::class, 'orders']);
+            Route::get('/orders/create', [SaleV1PortalController::class, 'createData']);
+            Route::post('/orders', [SaleV1PortalController::class, 'storeOrder']);
+            Route::get('/orders/{id}', [SaleV1PortalController::class, 'showOrder'])->whereNumber('id');
+            Route::get('/orders/{id}/edit', [SaleV1PortalController::class, 'showOrder'])->whereNumber('id');
+            Route::put('/orders/{id}', fn () => ApiResponse::error('Order edit coming soon on this POS.', 501))->whereNumber('id');
+            Route::delete('/orders/{id}', fn () => ApiResponse::error('Order delete coming soon on this POS.', 501))->whereNumber('id');
+            Route::get('/orders/{id}/invoice', fn () => ApiResponse::error('Invoice download coming soon on this POS.', 501))->whereNumber('id');
+
+            Route::get('/saved-orders', [SaleV1PortalController::class, 'savedOrders']);
+            Route::delete('/saved-orders/{id}', [SaleV1PortalController::class, 'destroySavedOrder']);
+            Route::post('/order-draft', [SaleV1PortalController::class, 'saveDraft']);
+            Route::delete('/order-draft', [SaleV1PortalController::class, 'clearDraft']);
+
+            Route::get('/catalog', [SaleV1PortalController::class, 'catalog']);
+            Route::get('/products', [SaleV1PortalController::class, 'products']);
+            Route::get('/categories', [SaleV1PortalController::class, 'categories']);
+            Route::get('/last-purchases', [SaleV1PortalController::class, 'lastPurchases']);
+            Route::get('/product-history', [SaleV1PortalController::class, 'productHistory']);
+
+            Route::get('/customers', [SaleV1PortalController::class, 'customers']);
+            Route::get('/customers/search', [SaleV1PortalController::class, 'searchCustomers']);
+            Route::get('/customers/create', [SaleV1PortalController::class, 'customerCreateData']);
+            Route::post('/customers', fn () => ApiResponse::error('Create customer in POS admin.', 403));
+            Route::get('/customers/{id}', [SaleV1PortalController::class, 'showCustomer'])->whereNumber('id');
+            Route::get('/customers/{id}/invoices', [SaleV1PortalController::class, 'customerInvoices'])->whereNumber('id');
+            Route::get('/customers/{id}/invoices/{invoiceId}/print', fn () => ApiResponse::error('Not available.', 501))->whereNumber(['id', 'invoiceId']);
+            Route::get('/customers/{id}/history', [SaleV1PortalController::class, 'customerHistory'])->whereNumber('id');
+            Route::get('/customers/{id}/payment', [SaleV1PortalController::class, 'customerPaymentData'])->whereNumber('id');
+            Route::post('/customers/{id}/payment', [SaleV1PortalController::class, 'storeCustomerPayment'])->whereNumber('id');
+            Route::post('/customers/{id}/zero-sale', fn () => ApiResponse::error('Not available.', 501))->whereNumber('id');
+            Route::get('/zero-sale-reasons', fn () => ApiResponse::success([]));
+
+            // Payment + credit ledger (all customers; optional date + customer filter)
+            Route::get('/transactions', [SaleV1PortalController::class, 'transactions']);
+            Route::get('/payments', [SaleV1PortalController::class, 'transactions']);
+            Route::get('/credits', [SaleV1PortalController::class, 'transactions']);
+
+            Route::get('/expenses', fn () => ApiResponse::success(['expenses' => []]));
+            Route::get('/expenses/create', fn () => ApiResponse::success([]));
+            Route::post('/expenses', fn () => ApiResponse::error('Expenses not enabled on this POS.', 403));
+
+            Route::get('/delivery', [SaleV1PortalController::class, 'delivery']);
+
+            Route::get('/timesheet', fn () => ApiResponse::success(['entries' => []]));
+            Route::get('/timesheet/status', fn () => ApiResponse::success(['clocked_in' => false]));
+            Route::post('/timesheet/clock-in', fn () => ApiResponse::error('Timesheet not enabled.', 403));
+            Route::post('/timesheet/start-break', fn () => ApiResponse::error('Timesheet not enabled.', 403));
+            Route::post('/timesheet/end-break', fn () => ApiResponse::error('Timesheet not enabled.', 403));
+            Route::post('/timesheet/clock-out', fn () => ApiResponse::error('Timesheet not enabled.', 403));
+
+            Route::get('/transfers', fn () => ApiResponse::success(['transfers' => []]));
+            Route::get('/transfers/create', fn () => ApiResponse::success([]));
+            Route::get('/transfers/products', [SaleV1PortalController::class, 'products']);
+            Route::post('/transfers', fn () => ApiResponse::error('Transfers not enabled.', 403));
+            Route::get('/transfers/{id}', fn () => ApiResponse::error('Not found.', 404))->whereNumber('id');
+        });
+    });
+});
+
+/*
+|--------------------------------------------------------------------------
 | Sales Rep Mobile API (Section 11.9) — Flutter backend
 | Base: /api/rep
 | Auth: Bearer Sanctum token
 |--------------------------------------------------------------------------
 */
 Route::prefix('rep')->group(function () {
+    // Public: app sets domain → GET /api/rep/handshake to confirm API is live
+    Route::get('/handshake', HandshakeController::class);
+    Route::get('/ping', HandshakeController::class);
+
     Route::post('/login', [AuthController::class, 'login']);
 
     Route::middleware(['auth:sanctum', EnsureSalesRepApi::class])->group(function () {

@@ -2546,6 +2546,23 @@
         color: #fff;
     }
 
+    /* Flash when re-scanning / re-adding an item already on the order */
+    .so-lines-table tbody tr.is-scan-flash {
+        animation: so-scan-flash 1.1s ease-out;
+    }
+
+    @keyframes so-scan-flash {
+        0%,
+        35% {
+            box-shadow: inset 0 0 0 2px #fbbf24;
+            filter: brightness(1.12);
+        }
+        100% {
+            box-shadow: inset 0 0 0 0 transparent;
+            filter: none;
+        }
+    }
+
     .so-lines-table tbody tr.is-selected td,
     .so-lines-table tbody tr.is-selected:hover td,
     .so-lines-table tbody tr.is-selected.is-filled:hover td {
@@ -4732,6 +4749,29 @@
         padding: 0.45rem 0.65rem;
         font-size: 13px;
         flex-shrink: 0;
+        user-select: text;
+        -webkit-user-select: text;
+        cursor: text;
+    }
+    .desk-flash a,
+    .desk-flash .desk-flash-doc {
+        user-select: text;
+        -webkit-user-select: text;
+        color: #0369a1;
+        font-weight: 700;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+        cursor: copy;
+    }
+    .desk-flash a:hover,
+    .desk-flash .desk-flash-doc:hover {
+        color: #0c4a6e;
+    }
+    .desk-flash .desk-flash-doc.is-copied {
+        color: #047857;
+        background: #ecfdf5;
+        border-radius: 4px;
+        padding: 0 3px;
     }
 
     .pos-permission-toast {
@@ -9685,6 +9725,32 @@
 
     .pc-row-remove:hover { background: #ffe4e6; }
     .pc-row-return:hover { background: #ffedd5; }
+
+    .pc-row-voided td {
+        background: #f8fafc;
+        color: #94a3b8;
+    }
+
+    .pc-voided-tag {
+        display: inline-block;
+        margin-right: 0.35rem;
+        padding: 0.05rem 0.35rem;
+        border-radius: 999px;
+        background: #fee2e2;
+        color: #b91c1c;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+    }
+
+    .pc-voided-orig {
+        display: block;
+        margin-top: 0.15rem;
+        font-size: 11px;
+        color: #94a3b8;
+        font-style: italic;
+    }
 
     .pc-returned-tag {
         display: inline-block;

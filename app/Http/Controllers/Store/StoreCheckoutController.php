@@ -7,7 +7,9 @@ use App\Models\EcomOrderMeta;
 use App\Models\SalesOrder;
 use App\Models\User;
 use App\Services\Rep\CreateSalesOrderFromRep;
+use App\Support\EcomAdmin\EcomOrderStatus;
 use App\Support\Store\StoreCart;
+use App\Support\Store\StoreGroupSession;
 use App\Support\Store\WholesaleAccount;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -71,6 +73,8 @@ class StoreCheckoutController extends StoreController
             return redirect()->route('ecommerce.cart')->with('error', $blocked->product->name.' is out of stock. Remove it to check out.');
         }
 
+        // Placed through a customer group login: note the group on the order for the staff.
+        $groupName = StoreGroupSession::group()?->name;
         $payload = [
             'lines' => $lines->map(fn ($l) => [
                 'item_code' => $l->product->sku,
@@ -80,7 +84,7 @@ class StoreCheckoutController extends StoreController
             ])->all(),
             'order_source' => SalesOrder::SOURCE_ECOMMERCE,
             'reference_no' => 'ECOMMERCE',
-            'comments' => trim("Ecommerce order\n".($data['note'] ?? '')),
+            'comments' => trim('Ecommerce order'.($groupName ? ' (group login: '.$groupName.')' : '')."\n".($data['note'] ?? '')),
         ];
 
         $shipChoice = (string) ($data['ship_to_address_id'] ?? '0');
@@ -157,7 +161,7 @@ class StoreCheckoutController extends StoreController
             'order' => $order,
             'invoice' => $invoice,
             'timeline' => $timeline->all(),
-            'status_label' => $invoice ? 'Invoiced' : ($order ? ($order->status === 'New' ? 'Received' : $order->status) : ''),
+            'status_label' => $order ? EcomOrderStatus::customerBadge($meta?->getAttribute('ecom_status'), (bool) $invoice, (string) $order->status) : '',
         ]);
     }
 

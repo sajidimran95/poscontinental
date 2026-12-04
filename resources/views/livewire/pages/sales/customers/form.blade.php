@@ -4,6 +4,7 @@ use App\Livewire\Concerns\ReturnsToDeskList;
 use App\Models\CigaretteTaxClass;
 use App\Models\CreditMemo;
 use App\Models\Customer;
+use App\Models\CustomerGroup;
 use App\Models\CustomerLookupOption;
 use App\Models\CustomerShippingAddress;
 use App\Models\DiscountSchedule;
@@ -15,6 +16,7 @@ use App\Models\User;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rule;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Volt\Component;
@@ -78,6 +80,9 @@ new #[Layout('layouts.app'), Title('Customer')] class extends Component
     public ?int $payment_term_id = null;
 
     public ?int $sales_rep_id = null;
+
+    /** Owner group (one online-store login for several stores). */
+    public ?int $customer_group_id = null;
 
     public ?int $delivery_route_id = null;
 
@@ -205,6 +210,7 @@ new #[Layout('layouts.app'), Title('Customer')] class extends Component
             $this->purchase_limit_schedule_id = $customer->purchase_limit_schedule_id !== null ? (int) $customer->purchase_limit_schedule_id : null;
             $this->payment_term_id = $customer->payment_term_id !== null ? (int) $customer->payment_term_id : null;
             $this->sales_rep_id = $customer->sales_rep_id !== null ? (int) $customer->sales_rep_id : null;
+            $this->customer_group_id = $customer->customer_group_id !== null ? (int) $customer->customer_group_id : null;
             $this->delivery_route_id = $customer->delivery_route_id !== null ? (int) $customer->delivery_route_id : null;
 
             $this->credit_limit = number_format((float) ($customer->credit_limit ?? 0), 2, '.', '');
@@ -262,6 +268,7 @@ new #[Layout('layouts.app'), Title('Customer')] class extends Component
             'purchaseLimits' => PurchaseLimitSchedule::query()->where('company_id', $companyId)->orderBy('name')->get(),
             'paymentTerms' => PaymentTerm::query()->where('company_id', $companyId)->orderBy('name')->get(),
             'salesReps' => User::assignableSalesRepsQuery($companyId, $this->sales_rep_id)->get(),
+            'customerGroups' => $this->activeTab === 'general' ? CustomerGroup::pickerOptions((int) $companyId) : collect(),
             'routes' => RouteLookup::query()->where('company_id', $companyId)->orderBy('name')->get(),
             'leadSources' => CustomerLookupOption::optionsFor($companyId, 'lead_source'),
             'customerCategories' => CustomerLookupOption::optionsFor($companyId, 'customer_category'),
@@ -365,6 +372,7 @@ new #[Layout('layouts.app'), Title('Customer')] class extends Component
                 'fein_no' => 'nullable|string|max:32',
                 'tax_certificate_no' => $this->is_tax_exempt ? 'required|string|max:64' : 'nullable|string|max:64',
                 'tax_certificate_exp' => $this->is_tax_exempt ? 'required|date' : 'nullable|date',
+                'customer_group_id' => ['nullable', 'integer', Rule::exists('customer_groups', 'id')->where('company_id', auth()->user()->company_id)],
             ], [
                 'customer_id.required' => 'Customer ID is required.',
                 'company_name.required' => 'Company name is required.',
@@ -385,6 +393,8 @@ new #[Layout('layouts.app'), Title('Customer')] class extends Component
                 $this->activeTab = 'account';
             } elseif (array_intersect($keys, ['tax_certificate_no', 'tax_certificate_exp'])) {
                 $this->activeTab = 'other';
+            } elseif (in_array('customer_group_id', $keys, true)) {
+                $this->activeTab = 'general';
             }
             throw \Illuminate\Validation\ValidationException::withMessages($merged);
         }
@@ -467,6 +477,10 @@ new #[Layout('layouts.app'), Title('Customer')] class extends Component
         ];
         if ($this->portalAppOn() && filled($this->portal_password)) {
             $data['portal_password'] = Hash::make($this->portal_password);
+        }
+        // Only written when a group is set or cleared, so saving still works before the groups migration ran.
+        if ($this->customer_group_id !== null || $this->customer?->customer_group_id !== null) {
+            $data['customer_group_id'] = $nullableId($this->customer_group_id);
         }
 
         DB::transaction(function () use ($data) {
@@ -730,6 +744,19 @@ new #[Layout('layouts.app'), Title('Customer')] class extends Component
                                 @endforeach
                             </select>
                         </div>
+                        <div class="so-form-row">
+                            <label class="so-form-lbl" for="customer_group_id">Customer Group</label>
+                            <div style="display:flex;gap:.5rem;align-items:center;min-width:0">
+                                <select id="customer_group_id" wire:model="customer_group_id" class="so-input" style="flex:1;min-width:0">
+                                    <option value="">—</option>
+                                    @foreach ($customerGroups as $cg)
+                                        <option value="{{ $cg->id }}">{{ $cg->name }}@unless ($cg->is_active) (login off)@endunless</option>
+                                    @endforeach
+                                </select>
+                                <a href="{{ route('sales.customers.groups') }}" wire:navigate class="desk-link" style="white-space:nowrap;font-size:12px">Manage groups</a>
+                            </div>
+                        </div>
+                        @error('customer_group_id') <p class="so-field-error" role="alert">{{ $message }}</p> @enderror
                     </div>
                     <div class="entity-col">
                         <fieldset class="entity-fieldset">

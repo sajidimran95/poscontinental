@@ -58,6 +58,19 @@ class StockPolicy
     }
 
     /**
+     * Return to Vendor may push quantity_in_stock below zero when File → RTV Overselling is ON.
+     */
+    public static function allowsRtvOversell(?Company $company = null): bool
+    {
+        $company = self::company($company);
+        if (! $company) {
+            return false;
+        }
+
+        return (bool) ($company->allow_rtv_oversell ?? false);
+    }
+
+    /**
      * Validate order qty. Returns null if OK, or error message.
      */
     public static function orderQtyError(Item $item, float $needed, float $available, ?Company $company = null): ?string

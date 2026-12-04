@@ -5,6 +5,7 @@ namespace App\Support\Store;
 use App\Models\Category;
 use App\Models\Company;
 use App\Models\Customer;
+use App\Models\EcomProductSetting;
 use App\Models\Item;
 use App\Support\ItemMedia;
 use App\Support\ItemPricing;
@@ -20,14 +21,41 @@ class StoreCatalog
     /** Manufacturer values that are placeholders, not real brands. */
     private const NON_BRANDS = ['', '0', 'OTHER', 'N/A', 'NONE'];
 
-    /** Every active, sellable, priced item of the store company. */
+    /** Every active, sellable, priced item of the store company (minus items hidden in the ecom admin). */
     public static function query(int $companyId): Builder
     {
         return Item::query()
             ->where('items.company_id', $companyId)
             ->where('items.is_inactive', false)
             ->where('items.can_sell', true)
-            ->whereRaw(static::listPriceSql().' > 0');
+            ->whereRaw(static::listPriceSql().' > 0')
+            ->when(EcomProductSetting::ready(), fn (Builder $q) => $q->whereNotExists(fn ($s) => $s->selectRaw('1')
+                ->from('ecom_product_settings as eps_h')
+                ->whereColumn('eps_h.item_id', 'items.id')
+                ->where('eps_h.is_hidden', true)));
+    }
+
+    /**
+     * Item ids marked "featured" in the ecom admin, in their sort order.
+     *
+     * @return list<int>
+     */
+    public static function featuredIds(int $companyId): array
+    {
+        if (! EcomProductSetting::ready()) {
+            return [];
+        }
+
+        return EcomProductSetting::query()
+            ->where('company_id', $companyId)
+            ->where('is_featured', true)
+            ->where('is_hidden', false)
+            ->orderBy('sort_order')
+            ->orderByDesc('updated_at')
+            ->limit(16)
+            ->pluck('item_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
     }
 
     /** SQL for the general (no price level) sell price, falling back to list price. */
@@ -89,7 +117,8 @@ class StoreCatalog
             description: filled($item->extended_description) ? trim((string) $item->extended_description) : null,
             upc: $upc !== '' ? $upc : null,
             tax_rate: (float) ($item->relationLoaded('taxSchedule') ? ($item->taxSchedule?->rate ?? 0) : 0),
-            promo_badge: $promo?->badge(),
+            promo_badge: $promo?->badge() ?? (EcomProductSetting::mapFor((int) $item->company_id)[(int) $item->id]['badge'] ?? null),
+            stock: (float) $item->available_quantity,
         );
     }
 

@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api\Rep;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Support\ApiResponse;
+use App\Support\SalesAppApi\FieldMap;
+use App\Support\SalesAppApi\Mappers;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -49,13 +51,19 @@ class AuthController extends Controller
             );
         }
 
+        if (! FieldMap::enabled()) {
+            return ApiResponse::error('Sales App API is disabled on this site.', 503);
+        }
+
         $tokenName = $data['device_name'] ?? 'sales-rep-mobile';
         $token = $user->createToken($tokenName)->plainTextToken;
 
         return ApiResponse::success([
             'token' => $token,
             'token_type' => 'Bearer',
-            'user' => $this->userPayload($user),
+            'api' => FieldMap::name(),
+            'api_version' => FieldMap::version(),
+            'user' => Mappers::user($user),
         ], 'Login successful.');
     }
 
@@ -65,7 +73,7 @@ class AuthController extends Controller
         $user = $request->user()->load('role:id,name,label', 'site:id,code,name');
 
         return ApiResponse::success([
-            'user' => $this->userPayload($user),
+            'user' => Mappers::user($user),
         ]);
     }
 
@@ -74,32 +82,5 @@ class AuthController extends Controller
         $request->user()?->currentAccessToken()?->delete();
 
         return ApiResponse::success(null, 'Logged out.');
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    protected function userPayload(User $user): array
-    {
-        return [
-            'id' => $user->id,
-            'name' => $user->name,
-            'email' => $user->email,
-            'username' => $user->username,
-            'company_id' => $user->company_id,
-            'site_id' => $user->site_id,
-            'role' => $user->role ? [
-                'id' => $user->role->id,
-                'name' => $user->role->name,
-                'label' => $user->role->label,
-            ] : null,
-            'site' => $user->relationLoaded('site') && $user->site ? [
-                'id' => $user->site->id,
-                'code' => $user->site->code,
-                'name' => $user->site->name,
-            ] : null,
-            'is_sales_rep' => $user->isSalesRep(),
-            'is_admin' => $user->isAdmin(),
-        ];
     }
 }

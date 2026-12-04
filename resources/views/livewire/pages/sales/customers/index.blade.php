@@ -418,6 +418,12 @@ new #[Layout('layouts.app'), Title('Customers')] class extends Component
     {
         return $this->redirect(route('home'), navigate: true);
     }
+
+    /** One login for an owner's stores (online store + POS group picker). */
+    public function openCustomerGroups(): mixed
+    {
+        return $this->redirect(route('sales.customers.groups'), navigate: true);
+    }
 }; ?>
 
 <div class="desk-page">
@@ -429,6 +435,7 @@ new #[Layout('layouts.app'), Title('Customers')] class extends Component
                 <x-action-item label="Add New Customer" kbd="Ctrl+N" wire:click="createNewCustomer" />
                 <x-action-item label="View/Edit Selected Customer" kbd="Ctrl+E" sep wire:click="editSelected" />
                 <x-action-item label="Delete Selected Customer" sep wire:click="deleteSelected" />
+                <x-action-item label="Customer Groups" sep wire:click="openCustomerGroups" />
                 <x-action-item label="Close" kbd="Ctrl+Q" sep wire:click="closeDesk" />
             </x-slot:menu>
         </x-action-bar>

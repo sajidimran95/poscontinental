@@ -32,6 +32,7 @@ use App\Http\Controllers\Store\StoreAuthController;
 use App\Http\Controllers\Store\StoreCartController;
 use App\Http\Controllers\Store\StoreCheckoutController;
 use App\Http\Controllers\Store\StoreHomeController;
+use App\Http\Controllers\Store\StoreListController;
 use App\Http\Controllers\Store\StorePageController;
 use App\Http\Controllers\Store\StoreQuickOrderController;
 use App\Http\Controllers\Store\StoreShopController;
@@ -41,41 +42,61 @@ use App\Http\Controllers\SyncDeviceController;
 use Illuminate\Support\Facades\Route;
 use Livewire\Volt\Volt;
 
-Route::get('/', [StoreHomeController::class, 'root'])->name('ecommerce.home');
+Route::get('/', [StoreHomeController::class, 'root'])
+    ->middleware(\App\Http\Middleware\SyncStoreGroupSession::class)
+    ->name('ecommerce.home');
 
 // Online store (Company → Ecommerce Settings). 404 while the store is turned off.
-Route::prefix('shop')->middleware('store.enabled')->name('ecommerce.')->group(function () {
-    Route::get('/', [StoreShopController::class, 'index'])->name('shop');
+Route::prefix('shop')->middleware(['store.enabled', \App\Http\Middleware\SyncStoreGroupSession::class])->name('ecommerce.')->group(function () {
+    // Public: login only (no self sign-up). Info pages + contact stay open for prospects.
+    Route::get('login', [StoreAuthController::class, 'showLogin'])->name('login');
+    Route::post('login', [StoreAuthController::class, 'login'])->middleware('throttle:10,1')->name('login.post');
+    Route::post('logout', [StoreAuthController::class, 'logout'])->name('logout');
+    // Registration is closed: old links land on the login page.
+    Route::get('register', fn () => redirect()->route('ecommerce.login'))->name('register');
+    Route::post('register', fn () => redirect()->route('ecommerce.login'))->name('register.post');
     Route::get('page/{slug}', [StorePageController::class, 'show'])->name('page');
-    Route::get('brands', [StoreShopController::class, 'brands'])->name('brands');
-    Route::get('promotions', [StoreShopController::class, 'promotions'])->name('promotions');
-    Route::get('promotions/{id}', [StoreShopController::class, 'promotion'])->whereNumber('id')->name('promotion');
-    Route::get('c/{slug}', [StoreShopController::class, 'category'])->name('category');
-    Route::get('p/{slug}', [StoreShopController::class, 'product'])->name('product');
     Route::get('contact', [StorePageController::class, 'contact'])->name('contact');
     Route::post('contact', [StorePageController::class, 'sendContact'])->middleware('throttle:5,1')->name('contact.send');
 
-    Route::get('cart', [StoreCartController::class, 'index'])->name('cart');
-    Route::post('cart/add', [StoreCartController::class, 'add'])->name('cart.add');
-    Route::post('cart/update', [StoreCartController::class, 'update'])->name('cart.update');
-    Route::post('cart/remove', [StoreCartController::class, 'remove'])->name('cart.remove');
-
-    Route::get('checkout', [StoreCheckoutController::class, 'index'])->name('checkout');
-    Route::post('checkout', [StoreCheckoutController::class, 'place'])->name('checkout.place');
-    Route::get('order/thanks/{token}', [StoreCheckoutController::class, 'thanks'])->name('thanks');
-    Route::get('track', [StoreCheckoutController::class, 'track'])->name('track');
-
-    Route::get('login', [StoreAuthController::class, 'showLogin'])->name('login');
-    Route::post('login', [StoreAuthController::class, 'login'])->middleware('throttle:10,1')->name('login.post');
-    Route::get('register', [StoreAuthController::class, 'showRegister'])->name('register');
-    Route::post('register', [StoreAuthController::class, 'register'])->middleware('throttle:5,1')->name('register.post');
-    Route::post('logout', [StoreAuthController::class, 'logout'])->name('logout');
-
     Route::middleware('auth:customer')->group(function () {
+        Route::get('/', [StoreShopController::class, 'index'])->name('shop');
+        Route::get('search/suggest', [StoreShopController::class, 'suggest'])->middleware('throttle:60,1')->name('search.suggest');
+        Route::get('brands', [StoreShopController::class, 'brands'])->name('brands');
+        Route::get('promotions', [StoreShopController::class, 'promotions'])->name('promotions');
+        Route::get('promotions/{id}', [StoreShopController::class, 'promotion'])->whereNumber('id')->name('promotion');
+        Route::get('c/{slug}', [StoreShopController::class, 'category'])->name('category');
+        Route::get('p/{slug}', [StoreShopController::class, 'product'])->name('product');
+
+        Route::get('cart', [StoreCartController::class, 'index'])->name('cart');
+        Route::post('cart/add', [StoreCartController::class, 'add'])->name('cart.add');
+        Route::post('cart/update', [StoreCartController::class, 'update'])->name('cart.update');
+        Route::post('cart/remove', [StoreCartController::class, 'remove'])->name('cart.remove');
+
+        Route::get('checkout', [StoreCheckoutController::class, 'index'])->name('checkout');
+        Route::post('checkout', [StoreCheckoutController::class, 'place'])->name('checkout.place');
+        Route::get('order/thanks/{token}', [StoreCheckoutController::class, 'thanks'])->name('thanks');
+        Route::get('track', [StoreCheckoutController::class, 'track'])->name('track');
+
         Route::get('quick-order', [StoreQuickOrderController::class, 'index'])->name('quick_order');
         Route::post('quick-order', [StoreQuickOrderController::class, 'submit'])->name('quick_order.submit');
         Route::get('account', [StoreAccountController::class, 'index'])->name('account');
         Route::get('account/orders', [StoreAccountController::class, 'orders'])->name('account.orders');
+        Route::get('account/orders/{salesOrder}', [StoreAccountController::class, 'showOrder'])->name('account.orders.show');
+        Route::get('account/orders/{salesOrder}/edit', [StoreAccountController::class, 'editOrder'])->name('account.orders.edit');
+        Route::post('account/orders/{salesOrder}', [StoreAccountController::class, 'updateOrder'])->name('account.orders.update');
+        Route::get('account/orders/{salesOrder}/print', [StoreAccountController::class, 'printOrder'])->name('account.orders.print');
+        Route::get('account/orders/{salesOrder}/download', [StoreAccountController::class, 'downloadOrder'])->name('account.orders.download');
+        Route::get('account/orders/{salesOrder}/invoice', [StoreAccountController::class, 'printInvoice'])->name('account.orders.invoice');
+        Route::get('account/orders/{salesOrder}/invoice/download', [StoreAccountController::class, 'downloadInvoice'])->name('account.orders.invoice.download');
+        Route::post('account/orders/{salesOrder}/reorder', [StoreAccountController::class, 'reorder'])->name('account.orders.reorder');
+        Route::post('account/orders/{salesOrder}/save-list', [StoreListController::class, 'fromOrder'])->name('lists.from_order');
+        Route::get('lists', [StoreListController::class, 'index'])->name('lists');
+        Route::post('lists/from-cart', [StoreListController::class, 'fromCart'])->name('lists.from_cart');
+        Route::get('lists/{savedList}', [StoreListController::class, 'show'])->whereNumber('savedList')->name('lists.show');
+        Route::post('lists/{savedList}', [StoreListController::class, 'update'])->whereNumber('savedList')->name('lists.update');
+        Route::post('lists/{savedList}/cart', [StoreListController::class, 'toCart'])->whereNumber('savedList')->name('lists.cart');
+        Route::post('lists/{savedList}/delete', [StoreListController::class, 'destroy'])->whereNumber('savedList')->name('lists.delete');
         Route::match(['get', 'post'], 'account/licenses', [StoreAccountController::class, 'licenses'])->name('account.licenses');
         Route::get('account/licenses/{license}/file', [StoreAccountController::class, 'licenseFile'])->name('account.licenses.file');
         Route::match(['get', 'post'], 'account/profile', [StoreAccountController::class, 'profile'])->name('account.profile');
@@ -83,6 +104,8 @@ Route::prefix('shop')->middleware('store.enabled')->name('ecommerce.')->group(fu
         Route::match(['get', 'post'], 'account/addresses', [StoreAccountController::class, 'addresses'])->name('account.addresses');
         Route::get('wishlist', [StoreAccountController::class, 'wishlist'])->name('wishlist');
         Route::post('wishlist', [StoreAccountController::class, 'toggleWishlist'])->name('wishlist.toggle');
+        // Customer group login: order for another store of the group.
+        Route::post('switch-store', [StoreAuthController::class, 'switchStore'])->name('switch_store');
     });
 });
 
@@ -138,6 +161,7 @@ Route::middleware(['auth', 'feature'])->group(function () {
     // Admin (company POS)
     Volt::route('admin/company-settings', 'pages.tobacco.company-settings')->name('admin.company-settings');
     Volt::route('admin/overselling-settings', 'pages.admin.overselling-settings')->name('admin.overselling-settings');
+    Volt::route('admin/rtv-overselling-settings', 'pages.admin.rtv-overselling-settings')->name('admin.rtv-overselling-settings');
     Volt::route('admin/ecommerce-settings', 'pages.admin.ecommerce-settings')->name('admin.ecommerce-settings');
     Volt::route('admin/wholesale-applications', 'pages.admin.ecommerce-applications')->name('admin.ecommerce-applications');
     Route::get('admin/wholesale-applications/licenses/{license}', [EcommerceLicenseFileController::class, 'show'])->name('admin.ecommerce.license-file');
@@ -212,6 +236,8 @@ Route::middleware(['auth', 'feature'])->group(function () {
     // Sales
     Volt::route('sales/customers', 'pages.sales.customers.index')->name('sales.customers.index');
     Volt::route('sales/customers/create', 'pages.sales.customers.form')->name('sales.customers.create');
+    // Customer groups (one login for an owner's stores). Must stay above sales/customers/{customer}.
+    Volt::route('sales/customers/groups', 'pages.sales.customers.groups')->name('sales.customers.groups');
     Route::get('sales/customers/print', [DocumentPdfController::class, 'customersList'])
         ->name('sales.customers.print');
     Volt::route('sales/customers/{customer}/edit', 'pages.sales.customers.form')->name('sales.customers.edit');
@@ -245,6 +271,7 @@ Route::middleware(['auth', 'feature'])->group(function () {
     Route::get('sales/invoices/{invoice}/payments/{payment}/receipt', PaymentReceiptController::class)
         ->name('sales.invoices.receipt');
     Volt::route('sales/payments', 'pages.sales.payments.index')->name('sales.payments.index');
+    Volt::route('sales/transactions', 'pages.sales.payments.transactions')->name('sales.transactions.index');
     Volt::route('sales/credit-memos', 'pages.sales.credit-memos.index')->name('sales.credit-memos.index');
     Route::get('sales/credit-memos/{memo}/pdf', [DocumentPdfController::class, 'creditMemo'])
         ->name('sales.credit-memos.pdf');
@@ -395,3 +422,6 @@ Route::prefix('delivery')->name('delivery.app.')->group(function () {
         Route::post('/stops/{stop}/notes', [DeliveryAppController::class, 'notes'])->name('notes')->whereNumber('stop');
     });
 });
+
+// Ecommerce admin panel (/ecom/admin) — separate from the POS admin.
+require __DIR__.'/ecom-admin.php';

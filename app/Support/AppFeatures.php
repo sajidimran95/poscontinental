@@ -55,6 +55,11 @@ class AppFeatures
                 'group' => 'File',
                 'routes' => ['admin.overselling-settings'],
             ],
+            'admin.rtv_overselling' => [
+                'label' => 'RTV Overselling',
+                'group' => 'File',
+                'routes' => ['admin.rtv-overselling-settings'],
+            ],
             'admin.ecommerce' => [
                 'label' => 'Ecommerce Settings',
                 'group' => 'Ecommerce',
@@ -482,6 +487,7 @@ class AppFeatures
             'File' => [
                 ['label' => 'Company Settings', 'feature' => 'admin.company'],
                 ['label' => 'Overselling Settings', 'feature' => 'admin.overselling'],
+                ['label' => 'RTV Overselling', 'feature' => 'admin.rtv_overselling'],
                 ['label' => 'POS AI Settings', 'feature' => 'admin.japsai'],
                 ['label' => 'POS AI Chat', 'feature' => 'admin.japsai_chat'],
                 ['label' => 'Desktop devices', 'feature' => 'admin.desktop_devices'],
@@ -702,6 +708,7 @@ class AppFeatures
         return [
             'admin.company',
             'admin.overselling',
+            'admin.rtv_overselling',
             'admin.ecommerce',
             'admin.ecommerce_applications',
             'admin.ecommerce_messages',

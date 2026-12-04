@@ -1,8 +1,8 @@
 @extends('store.layouts.store')
 @section('title', 'Track order')
 @section('content')
+@include('store.partials.page_hero', ['eyebrow' => 'Shipping', 'title' => 'Track your order', 'sub' => 'Enter your tracking token to see where your order is.', 'img' => 2, 'crumbs' => [['Track order', null]]])
 <div class="max-w-xl mx-auto px-4 py-10">
-    <h1 class="text-2xl font-semibold mb-6">Track order</h1>
     <form method="get" class="flex gap-2 mb-8">
         <input name="token" value="{{ $token }}" placeholder="Tracking token" class="flex-1 border rounded-full px-4 py-2.5 text-sm">
         <button class="rounded-full bg-ink text-white px-5 text-sm">Track</button>

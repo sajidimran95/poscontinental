@@ -18,6 +18,7 @@ class Customer extends Model implements AuthenticatableContract
 
     protected $fillable = [
         'company_id',
+        'customer_group_id',
         'customer_id',
         'is_inactive',
         'is_favorite',
@@ -150,6 +151,12 @@ class Customer extends Model implements AuthenticatableContract
     public function company(): BelongsTo
     {
         return $this->belongsTo(Company::class);
+    }
+
+    /** Owner group this store belongs to (one login for several stores). */
+    public function customerGroup(): BelongsTo
+    {
+        return $this->belongsTo(CustomerGroup::class);
     }
 
     public function salesRep(): BelongsTo

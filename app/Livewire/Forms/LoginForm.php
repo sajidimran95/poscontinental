@@ -5,6 +5,7 @@ namespace App\Livewire\Forms;
 use App\Models\User;
 use Illuminate\Auth\Events\Lockout;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -56,7 +57,12 @@ class LoginForm extends Form
 
         Auth::login($user->load(['company', 'site', 'role']), $this->remember);
 
+        // One active desk login: signing in here signs out every other device/browser.
+        Auth::logoutOtherDevices($this->password);
+        // Keep THIS device signed in — logoutOtherDevices rehashes the password, so the
+        // session hash must match or AuthenticateSession will log us out on the next hit.
         session([
+            'password_hash_'.Auth::getDefaultDriver() => Auth::user()->getAuthPassword(),
             'company_id' => $user->company_id,
             'site_id' => $user->site_id,
             'company_name' => $user->company?->name,
@@ -64,6 +70,22 @@ class LoginForm extends Form
         ]);
 
         RateLimiter::clear($this->throttleKey());
+    }
+
+    /**
+     * Drop other database sessions for this user (call after session regenerate).
+     */
+    public function invalidateOtherDeviceSessions(): void
+    {
+        $userId = Auth::id();
+        if (! $userId || config('session.driver') !== 'database') {
+            return;
+        }
+
+        DB::table(config('session.table', 'sessions'))
+            ->where('user_id', $userId)
+            ->where('id', '!=', session()->getId())
+            ->delete();
     }
 
     protected function ensureIsNotRateLimited(): void

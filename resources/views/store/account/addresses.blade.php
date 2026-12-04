@@ -1,10 +1,10 @@
 @extends('store.layouts.store')
 @section('title', 'Addresses')
 @section('content')
+@include('store.partials.page_hero', ['deskOnly' => true, 'eyebrow' => 'Account', 'title' => 'Saved addresses', 'img' => 2, 'crumbs' => [['Account', route('ecommerce.account')], ['Addresses', null]], 'sub' => 'Ship-to locations for your stores.'])
 <div class="ecom-acc max-w-3xl mx-auto px-4 py-10">
     @include('store.account.partials.mobile_topbar', ['title' => 'Addresses'])
-    <h1 class="text-2xl font-semibold mb-6 ecom-acc-desktop-only">Saved addresses</h1>
-
+    
     <div class="ecom-acc-list ecom-acc-mobile-only mb-3">
         @forelse($addresses as $address)
             <div class="ecom-acc-order">

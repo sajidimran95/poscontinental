@@ -1085,7 +1085,7 @@ new #[Layout('layouts.app'), Title('Users & Roles')] class extends Component
                                     <button type="button" wire:click="clearAllPermissions" class="desk-btn desk-btn-sm">None</button>
                                 </span>
                             </div>
-                            <p class="item-hint" style="padding:0 0 0.65rem">Each card is a top menu. Under it, every submenu has View / Edit / Delete. File items (Company Settings, Overselling Settings, Email, Users &amp; Roles, POS AI Settings) stay off by default. POS AI Chat is also off by default — turn on <strong>View</strong> for a user so they can use the chat widget only (they cannot change AI settings). Change Order Price stays off unless you enable Edit for that user. Team Chat and Lookups are on by default — uncheck <strong>View</strong> to hide them. Create channels &amp; add members stays off unless you enable <strong>Edit</strong>.</p>
+                            <p class="item-hint" style="padding:0 0 0.65rem">Each card is a top menu. Under it, every submenu has View / Edit / Delete. File items (Company Settings, Overselling Settings, RTV Overselling, Email, Users &amp; Roles, POS AI Settings) stay off by default. POS AI Chat is also off by default — turn on <strong>View</strong> for a user so they can use the chat widget only (they cannot change AI settings). Change Order Price stays off unless you enable Edit for that user. Team Chat and Lookups are on by default — uncheck <strong>View</strong> to hide them. Create channels &amp; add members stays off unless you enable <strong>Edit</strong>.</p>
 
                             <div class="role-menu-grid">
                                 @foreach ($menuCards as $menu => $submenus)

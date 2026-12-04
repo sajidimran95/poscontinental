@@ -8,6 +8,7 @@ use App\Models\Item;
 use App\Support\Store\StoreCatalog;
 use App\Support\Store\StoreContext;
 use App\Support\Store\StorePromotions;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class StoreShopController extends StoreController
@@ -121,6 +122,42 @@ class StoreShopController extends StoreController
             'promotion_cards' => StorePromotions::cards($companyId),
             'active_promotion_id' => (int) $promo->id,
             'heading_sub' => $promo->subtitle,
+        ]);
+    }
+
+    public function suggest(Request $request): JsonResponse
+    {
+        $q = trim((string) $request->input('q', ''));
+        if (mb_strlen($q) < 2) {
+            return response()->json(['products' => []]);
+        }
+
+        $companyId = $this->companyId();
+        $customer = $this->customer();
+        $company = $this->company();
+
+        $items = StoreCatalog::query($companyId)
+            ->with(['prices', 'category'])
+            ->looseSearch($q)
+            ->orderByRaw('(items.quantity_in_stock - items.allocated_qty) > 0 DESC')
+            ->orderBy('items.description')
+            ->limit(8)
+            ->get();
+
+        $products = StoreCatalog::presentMany($items, $customer, $company)->map(fn ($p) => [
+            'id' => $p->id,
+            'name' => $p->name,
+            'sku' => $p->sku,
+            'brand' => $p->brand,
+            'price' => $p->price,
+            'image_url' => $p->image_url,
+            'in_stock' => $p->in_stock,
+            'url' => route('ecommerce.product', $p->slug),
+        ]);
+
+        return response()->json([
+            'products' => $products,
+            'more_url' => route('ecommerce.shop', ['q' => $q]),
         ]);
     }
 

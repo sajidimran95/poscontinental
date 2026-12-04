@@ -8,6 +8,7 @@
         default => 'bg-emerald-100 text-emerald-900',
     };
 @endphp
+@include('store.partials.page_hero', ['deskOnly' => true, 'eyebrow' => 'Account', 'title' => 'Licenses', 'img' => 1, 'crumbs' => [['Account', route('ecommerce.account')], ['Licenses', null]], 'sub' => 'Upload business, resale, tobacco, or ID certificates for wholesale approval.'])
 <div class="ecom-acc max-w-5xl mx-auto px-4 py-10">
     @include('store.account.partials.mobile_topbar', ['title' => 'Licenses'])
 
@@ -85,9 +86,7 @@
     <div class="ecom-acc-desktop-only">
         <div class="flex flex-wrap items-start justify-between gap-4 mb-8">
             <div>
-                <p class="text-[11px] uppercase tracking-[0.18em] text-black/40 font-bold mb-2">Account</p>
-                <h1 class="text-3xl font-extrabold">Licenses</h1>
-                <p class="text-sm text-black/55 mt-2">Upload business, resale, tobacco, or ID certificates for wholesale approval.</p>
+                <p class="text-sm font-semibold text-black/60">Approval status</p>
             </div>
             <span class="inline-flex rounded-full px-3 py-1 text-xs font-bold {{ $badge }}">
                 {{ \App\Support\Store\WholesaleAccount::label($approval) }}

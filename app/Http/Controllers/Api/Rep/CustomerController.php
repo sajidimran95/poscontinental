@@ -8,6 +8,7 @@ use App\Models\Customer;
 use App\Models\User;
 use App\Services\Rep\SalesRepScope;
 use App\Support\ApiResponse;
+use App\Support\SalesAppApi\FieldMap;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -23,20 +24,27 @@ class CustomerController extends Controller
 
         $perPage = min(max((int) $request->input('per_page', 25), 1), 100);
 
+        $codeCol = FieldMap::local('customer', 'customer_id');
+        $nameCol = FieldMap::local('customer', 'company_name');
+        $contactCol = FieldMap::local('customer', 'contact');
+        $phoneCol = FieldMap::local('customer', 'telephone');
+        $emailCol = FieldMap::local('customer', 'email');
+        $inactiveCol = FieldMap::local('customer', 'is_inactive');
+
         $query = SalesRepScope::customersQuery($user)
             ->with('priceLevel:id,name')
-            ->when(! $request->boolean('include_inactive'), fn ($q) => $q->where('is_inactive', false))
-            ->when($request->filled('search'), function ($q) use ($request) {
+            ->when(! $request->boolean('include_inactive'), fn ($q) => $q->where($inactiveCol, false))
+            ->when($request->filled('search'), function ($q) use ($request, $codeCol, $nameCol, $contactCol, $phoneCol, $emailCol) {
                 $term = '%'.$request->string('search').'%';
-                $q->where(function ($inner) use ($term) {
-                    $inner->where('customer_id', 'like', $term)
-                        ->orWhere('company_name', 'like', $term)
-                        ->orWhere('contact', 'like', $term)
-                        ->orWhere('telephone', 'like', $term)
-                        ->orWhere('email', 'like', $term);
+                $q->where(function ($inner) use ($term, $codeCol, $nameCol, $contactCol, $phoneCol, $emailCol) {
+                    $inner->where($codeCol, 'like', $term)
+                        ->orWhere($nameCol, 'like', $term)
+                        ->orWhere($contactCol, 'like', $term)
+                        ->orWhere($phoneCol, 'like', $term)
+                        ->orWhere($emailCol, 'like', $term);
                 });
             })
-            ->orderBy('company_name');
+            ->orderBy($nameCol);
 
         $paginator = $query->paginate($perPage);
 

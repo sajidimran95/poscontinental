@@ -12,6 +12,7 @@ use App\Models\Subcategory;
 use App\Models\User;
 use App\Services\Rep\SalesRepScope;
 use App\Support\ApiResponse;
+use App\Support\SalesAppApi\FieldMap;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -35,21 +36,27 @@ class CatalogController extends Controller
         }
         $request->attributes->set('rep_price_level_id', $priceLevelId);
 
+        $brandCol = FieldMap::local('item', 'brand');
+        $itemCodeCol = FieldMap::local('item', 'item_code');
+        $deptCol = FieldMap::local('item', 'department_id');
+        $catCol = FieldMap::local('item', 'category_id');
+        $subCol = FieldMap::local('item', 'subcategory_id');
+
         $query = Item::query()
             ->with(['prices', 'department:id,code,name', 'category:id,code,name', 'subcategory:id,code,name'])
             ->where('company_id', $companyId)
             ->where('is_inactive', false)
             ->where('can_sell', true)
             ->when($request->filled('search'), fn ($q) => $q->looseSearch((string) $request->string('search')))
-            ->when($request->filled('department_id'), fn ($q) => $q->where('department_id', $request->integer('department_id')))
-            ->when($request->filled('category_id'), fn ($q) => $q->where('category_id', $request->integer('category_id')))
-            ->when($request->filled('subcategory_id'), fn ($q) => $q->where('subcategory_id', $request->integer('subcategory_id')))
-            ->when($request->filled('brand'), function ($q) use ($request) {
+            ->when($request->filled('department_id'), fn ($q) => $q->where($deptCol, $request->integer('department_id')))
+            ->when($request->filled('category_id'), fn ($q) => $q->where($catCol, $request->integer('category_id')))
+            ->when($request->filled('subcategory_id'), fn ($q) => $q->where($subCol, $request->integer('subcategory_id')))
+            ->when($request->filled('brand'), function ($q) use ($request, $brandCol) {
                 $brand = '%'.$request->string('brand').'%';
-                $q->where('manufacturer', 'like', $brand);
+                $q->where($brandCol, 'like', $brand);
             })
             ->when($request->boolean('new_only'), fn ($q) => $q->newItems())
-            ->orderBy('item_code');
+            ->orderBy($itemCodeCol);
 
         $paginator = $query->paginate($perPage);
 
@@ -124,15 +131,17 @@ class CatalogController extends Controller
     {
         $companyId = (int) $request->user()->company_id;
 
+        $brandCol = FieldMap::local('item', 'brand');
+
         $brands = Item::query()
             ->where('company_id', $companyId)
             ->where('is_inactive', false)
             ->where('can_sell', true)
-            ->whereNotNull('manufacturer')
-            ->where('manufacturer', '!=', '')
+            ->whereNotNull($brandCol)
+            ->where($brandCol, '!=', '')
             ->distinct()
-            ->orderBy('manufacturer')
-            ->pluck('manufacturer')
+            ->orderBy($brandCol)
+            ->pluck($brandCol)
             ->values();
 
         return ApiResponse::success(['brands' => $brands]);

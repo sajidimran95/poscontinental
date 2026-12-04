@@ -134,17 +134,18 @@ new #[Layout('layouts.app'), Title('Invoices')] class extends Component
                 $q->where(function ($inner) use ($raw) {
                     if (preg_match('/^[0-9]{3,}$/', $raw)) {
                         $prefix = $raw.'%';
-                        $inner->where('invoice_number', 'like', $prefix)
-                            ->orWhereHas('salesOrder', fn ($o) => $o->where('order_number', 'like', $prefix));
+                        \App\Support\DesktopDocumentNumber::constrainSearch($inner, 'invoice_number', $raw);
+                        $inner->orWhereHas('salesOrder', fn ($o) => $o->where('order_number', 'like', $prefix)
+                            ->orWhere('order_number', 'like', '%-'.$raw));
 
                         return;
                     }
                     $term = '%'.$raw.'%';
-                    $inner->where('invoice_number', 'like', $term)
-                        ->orWhereHas('customer', function ($c) use ($term) {
-                            $c->where('company_name', 'like', $term)
-                                ->orWhere('customer_id', 'like', $term);
-                        })
+                    \App\Support\DesktopDocumentNumber::constrainSearch($inner, 'invoice_number', $raw);
+                    $inner->orWhereHas('customer', function ($c) use ($term) {
+                        $c->where('company_name', 'like', $term)
+                            ->orWhere('customer_id', 'like', $term);
+                    })
                         ->orWhereHas('salesOrder', fn ($o) => $o->where('order_number', 'like', $term));
                 });
             });
@@ -191,6 +192,7 @@ new #[Layout('layouts.app'), Title('Invoices')] class extends Component
             if ($ids !== []) {
                 $pays = InvoicePayment::query()
                     ->whereIn('invoice_id', $ids)
+                    ->whereNull('voided_at')
                     ->groupBy('invoice_id')
                     ->selectRaw('invoice_id, COALESCE(SUM(amount), 0) as s')
                     ->pluck('s', 'invoice_id');

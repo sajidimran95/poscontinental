@@ -51,6 +51,8 @@ class AppServiceProvider extends ServiceProvider
                     'nav_categories' => $companyId ? \App\Support\Store\StoreCatalog::headerCategories($companyId) : collect(),
                     'nav_brands' => $companyId ? \App\Support\Store\StoreCatalog::brands($companyId)->sortByDesc('products_count')->take(20)->values() : collect(),
                     'cart_totals' => ['count' => $companyId ? app(\App\Support\Store\StoreCart::class)->badgeCount() : 0],
+                    // Customer group login: "Ordering for" store switcher in the header.
+                    'store_group' => $companyId ? \App\Support\Store\StoreGroupSession::viewData() : null,
                 ]);
             }
             $view->with($attrs->get('store.view_shared'));

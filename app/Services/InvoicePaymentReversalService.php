@@ -17,17 +17,23 @@ class InvoicePaymentReversalService
      * returned-check line undoes the return (and fee).
      * Returns the change to what the customer owes (excluding fees).
      */
-    public function removePayment(int $paymentId, int $companyId): float
+    public function removePayment(int $paymentId, int $companyId, ?int $voidedBy = null): float
     {
-        return DB::transaction(function () use ($paymentId, $companyId) {
+        return DB::transaction(function () use ($paymentId, $companyId, $voidedBy) {
             $payment = InvoicePayment::query()
                 ->whereHas('invoice', fn ($q) => $q->where('company_id', $companyId))
                 ->lockForUpdate()
                 ->findOrFail($paymentId);
 
+            if ($payment->voided_at) {
+                throw new \RuntimeException('This payment is already voided.');
+            }
+
             $amount = round((float) $payment->amount, 2);
             $invoiceId = (int) $payment->invoice_id;
             $fee = 0.0;
+            $voidedBy = $voidedBy ?? auth()->id();
+            $voidAt = now();
 
             if (InvoicePayment::isReturnedCheckMethod($payment->payment_method)) {
                 $fee = InvoicePayment::returnedCheckFee($payment->comments);
@@ -35,10 +41,22 @@ class InvoicePaymentReversalService
                 $offsets = $this->returnLinesFor($payment);
                 $amount = round($amount + (float) $offsets->sum('amount'), 2);
                 $fee = (float) $offsets->sum(fn ($o) => InvoicePayment::returnedCheckFee($o->comments));
-                $offsets->each->delete();
+                foreach ($offsets as $offset) {
+                    $offset->update([
+                        'voided_at' => $voidAt,
+                        'voided_by' => $voidedBy,
+                        'void_note' => 'Voided with check payment',
+                    ]);
+                }
             }
 
-            $payment->delete();
+            $payment->update([
+                'voided_at' => $voidAt,
+                'voided_by' => $voidedBy,
+                'void_note' => InvoicePayment::isReturnedCheckMethod($payment->payment_method)
+                    ? 'Returned check undone'
+                    : 'Payment voided',
+            ]);
 
             $this->restoreInvoice($invoiceId, $amount, -$fee);
 
@@ -58,6 +76,10 @@ class InvoicePaymentReversalService
                 ->whereHas('invoice', fn ($q) => $q->where('company_id', $companyId))
                 ->lockForUpdate()
                 ->findOrFail($paymentId);
+
+            if ($payment->voided_at) {
+                throw new \RuntimeException('Cannot return a voided payment.');
+            }
 
             if (! InvoicePayment::isCheckMethod($payment->payment_method)) {
                 throw new \RuntimeException('Only check payments can be returned.');
@@ -101,6 +123,10 @@ class InvoicePaymentReversalService
                 ->whereHas('invoice', fn ($q) => $q->where('company_id', $companyId))
                 ->lockForUpdate()
                 ->findOrFail($paymentId);
+
+            if ($payment->voided_at) {
+                throw new \RuntimeException('Voided payments cannot be edited.');
+            }
 
             if (InvoicePayment::isReturnedCheckMethod($payment->payment_method)) {
                 throw new \RuntimeException('Returned-check lines cannot be edited. Void that row instead.');
@@ -251,13 +277,14 @@ class InvoicePaymentReversalService
                 ->lockForUpdate()
                 ->findOrFail($invoiceId);
 
-            $rows = InvoicePayment::query()->where('invoice_id', $invoice->id)->count()
+            $rows = InvoicePayment::query()->where('invoice_id', $invoice->id)->whereNull('voided_at')->count()
                 + InvoiceCredit::query()->where('invoice_id', $invoice->id)->count();
 
             $payTotal = 0.0;
             // Originals first so their returned-check lines are voided with them.
             while ($next = InvoicePayment::query()
                 ->where('invoice_id', $invoice->id)
+                ->whereNull('voided_at')
                 ->orderByRaw('CASE WHEN payment_method = ? THEN 1 ELSE 0 END', [InvoicePayment::RETURNED_CHECK_METHOD])
                 ->orderBy('id')
                 ->first()) {
@@ -279,6 +306,7 @@ class InvoicePaymentReversalService
 
         return InvoicePayment::query()
             ->where('invoice_id', $payment->invoice_id)
+            ->whereNull('voided_at')
             ->where('payment_method', InvoicePayment::RETURNED_CHECK_METHOD)
             ->where(fn ($q) => $q->where('comments', $marker)->orWhere('comments', 'like', $marker.' ·%'))
             ->lockForUpdate()

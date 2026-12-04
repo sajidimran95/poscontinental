@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <title>Invoice {{ $invoice->invoice_number }}</title>
+    <title>Invoice {{ $invoice->displayNumber() }}</title>
     @include('pdf._styles')
 </head>
 <body>
@@ -24,7 +24,7 @@
             <td style="text-align:right">
                 <div class="doc-title">INVOICE</div>
                 <div class="doc-meta">
-                    #{{ $invoice->invoice_number }}
+                    #{{ $invoice->displayNumber() }}
                     &nbsp;·&nbsp;
                     {{ optional($invoice->invoice_date)?->format('M j, Y') }}
                 </div>
@@ -186,7 +186,7 @@
                                     <strong>Overpayment (open)</strong>
                                 </td>
                                 <td style="padding:3px 4px 3px 0;vertical-align:top" class="muted">
-                                    On account · inv {{ $invoice->invoice_number }}
+                                    On account · inv {{ $invoice->displayNumber() }}
                                 </td>
                                 <td style="padding:3px 0 3px 4px;text-align:right;vertical-align:top;color:#166534">
                                     ${{ number_format((float) $invoice->total_overpayments, 2) }}
@@ -258,7 +258,7 @@
 </table>
 
 <div class="foot">
-    {{ $companyName }} · Invoice {{ $invoice->invoice_number }} · Generated {{ now()->format('M j, Y g:i A') }}
+    {{ $companyName }} · Invoice {{ $invoice->displayNumber() }} · Generated {{ now()->format('M j, Y g:i A') }}
 </div>
 </body>
 </html>

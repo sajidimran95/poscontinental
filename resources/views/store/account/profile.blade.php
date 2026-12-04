@@ -1,10 +1,10 @@
 @extends('store.layouts.store')
 @section('title', 'Profile')
 @section('content')
+@include('store.partials.page_hero', ['deskOnly' => true, 'eyebrow' => 'Account', 'title' => 'Profile', 'img' => 1, 'crumbs' => [['Account', route('ecommerce.account')], ['Profile', null]], 'sub' => 'Your business and contact details.'])
 <div class="ecom-acc max-w-md mx-auto px-4 py-10">
     @include('store.account.partials.mobile_topbar', ['title' => 'Profile'])
-    <h1 class="text-2xl font-semibold mb-6 ecom-acc-desktop-only">Profile</h1>
-    <div class="ecom-acc-card ecom-acc-form ecom-acc-mobile-only">
+        <div class="ecom-acc-card ecom-acc-form ecom-acc-mobile-only">
         <form method="post" class="space-y-3">
             @csrf
             <input name="first_name" value="{{ old('first_name', $profile['first_name']) }}" placeholder="First name" class="input-w" required>

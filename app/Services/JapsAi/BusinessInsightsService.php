@@ -343,6 +343,7 @@ class BusinessInsightsService
     {
         $today = now()->toDateString();
         $base = InvoicePayment::query()
+            ->whereNull('voided_at')
             ->whereHas('invoice', fn ($q) => $q->where('company_id', $this->companyId))
             ->whereDate('payment_date', $today);
 
@@ -379,6 +380,7 @@ class BusinessInsightsService
         $today = now()->toDateString();
 
         $base = InvoicePayment::query()
+            ->whereNull('voided_at')
             ->whereHas('invoice', fn ($q) => $q->where('company_id', $this->companyId))
             ->whereRaw('LOWER(payment_method) = ?', [Str::lower($method)]);
 

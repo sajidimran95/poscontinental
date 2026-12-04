@@ -99,6 +99,11 @@ return [
         'mobile',
         'docs',
         'tests',
+        // project backups/archives in the root (e.g. poscontinentalwholesale.zip) must never
+        // be packed into the installer
+        'poscontinentalwholesale*.zip',
+        '*.rar',
+        '*.7z',
         // git metadata is never needed inside the desktop app
         '.git',
         '*/.git',

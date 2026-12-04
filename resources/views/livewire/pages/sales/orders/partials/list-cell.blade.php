@@ -18,7 +18,7 @@
 @elseif ($colKey === 'invoice_number')
     <td class="desk-num">
         @if ($rowInvoice)
-            <a href="{{ route('sales.invoices.pdf', $rowInvoice->getKey()) }}" target="_blank" rel="noopener" wire:click.stop title="Open invoice PDF">{{ $rowInvoice->invoice_number }}</a>
+            <a href="{{ route('sales.invoices.pdf', $rowInvoice->getKey()) }}" target="_blank" rel="noopener" wire:click.stop>{{ $rowInvoice->invoice_number }}</a>
         @else
             —
         @endif

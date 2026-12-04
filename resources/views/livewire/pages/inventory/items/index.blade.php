@@ -10,8 +10,10 @@ use App\Models\Department;
 use App\Models\InventoryJournalEntry;
 use App\Models\Item;
 use App\Models\ItemPriceHistory;
+use App\Models\Invoice;
 use App\Models\PurchaseOrderLine;
 use App\Models\SalesOrderLine;
+use App\Support\DesktopDocumentNumber;
 use App\Models\Site;
 use App\Models\Subcategory;
 use App\Services\InventoryService;
@@ -757,6 +759,8 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
         foreach (array_keys($this->itemListColumnCatalog()) as $key) {
             $map[$key] = match ($key) {
                 'is_new' => 'created_at',
+                // Accessor only — not a real DB column.
+                'available_quantity' => ['raw' => '(COALESCE(items.quantity_in_stock,0) - COALESCE(items.allocated_qty,0))'],
                 'department' => ['relation' => 'department', 'column' => 'name'],
                 'category' => ['relation' => 'category', 'column' => 'name'],
                 'subcategory' => ['relation' => 'subcategory', 'column' => 'name'],
@@ -1264,46 +1268,98 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
             ->all();
         $codeBit = $codes === [] ? '' : ' ('.implode(', ', $codes).(count($itemIds) > count($codes) ? ', …' : '').')';
 
-        $so = SalesOrderLine::query()
+        $soRows = SalesOrderLine::query()
             ->join('sales_orders', 'sales_orders.id', '=', 'sales_order_lines.sales_order_id')
             ->whereIn('sales_order_lines.item_id', $itemIds)
             ->whereNotNull('sales_orders.order_number')
+            ->select(['sales_orders.id', 'sales_orders.order_number', 'sales_orders.status'])
             ->distinct()
             ->orderBy('sales_orders.order_number')
-            ->limit(16)
-            ->pluck('sales_orders.order_number')
-            ->map(fn ($n) => trim((string) $n))
-            ->filter()
-            ->unique()
+            ->limit(40)
+            ->get()
+            ->unique(fn ($r) => (int) $r->id)
             ->values();
-        $po = PurchaseOrderLine::query()
+
+        $invoiceBySo = Invoice::query()
+            ->whereIn('sales_order_id', $soRows->pluck('id')->all())
+            ->whereRaw("UPPER(COALESCE(status, '')) NOT IN ('VOID', 'CANCELLED', 'CANCELED')")
+            ->get(['id', 'sales_order_id', 'invoice_number', 'status'])
+            ->keyBy('sales_order_id');
+
+        $invoiceParts = [];
+        $orderParts = [];
+        foreach ($soRows as $row) {
+            $invoice = $invoiceBySo->get((int) $row->id);
+            $isInvoiced = $invoice
+                || strtoupper(trim((string) $row->status)) === 'INVOICED';
+
+            if ($isInvoiced && $invoice) {
+                $num = DesktopDocumentNumber::display((string) $invoice->invoice_number);
+                if ($num === '') {
+                    continue;
+                }
+                $key = 'inv:'.$num;
+                if (isset($invoiceParts[$key])) {
+                    continue;
+                }
+                $invoiceParts[$key] = $this->deskFlashDocHtml($num, route('sales.orders.show', (int) $row->id));
+                continue;
+            }
+
+            $num = trim((string) $row->order_number);
+            if ($num === '') {
+                continue;
+            }
+            $key = 'so:'.$num;
+            if (isset($orderParts[$key])) {
+                continue;
+            }
+            $orderParts[$key] = $this->deskFlashDocHtml($num, route('sales.orders.show', (int) $row->id));
+        }
+
+        $poRows = PurchaseOrderLine::query()
             ->join('purchase_orders', 'purchase_orders.id', '=', 'purchase_order_lines.purchase_order_id')
             ->whereIn('purchase_order_lines.item_id', $itemIds)
             ->whereNotNull('purchase_orders.po_number')
+            ->select(['purchase_orders.id', 'purchase_orders.po_number', 'purchase_orders.status'])
             ->distinct()
             ->orderBy('purchase_orders.po_number')
             ->limit(16)
-            ->pluck('purchase_orders.po_number')
-            ->map(fn ($n) => trim((string) $n))
-            ->filter()
-            ->unique()
+            ->get()
+            ->unique(fn ($r) => trim((string) $r->po_number))
             ->values();
 
-        $soList = $so->take(15)->implode(', ');
-        if ($so->count() > 15) {
-            $soList .= ', …';
+        $poParts = [];
+        foreach ($poRows->take(15) as $row) {
+            $num = trim((string) $row->po_number);
+            if ($num === '') {
+                continue;
+            }
+            $poParts[] = $this->deskFlashDocHtml($num, route('purchasing.orders.show', (int) $row->id));
         }
-        $poList = $po->take(15)->implode(', ');
-        if ($po->count() > 15) {
-            $poList .= ', …';
+        if ($poRows->count() > 15) {
+            $poParts[] = '…';
         }
 
+        $invoiceList = implode(', ', array_slice(array_values($invoiceParts), 0, 15));
+        if (count($invoiceParts) > 15) {
+            $invoiceList .= ', …';
+        }
+        $orderList = implode(', ', array_slice(array_values($orderParts), 0, 15));
+        if (count($orderParts) > 15) {
+            $orderList .= ', …';
+        }
+        $poList = implode(', ', $poParts);
+
         $orders = [];
-        if ($soList !== '') {
-            $orders[] = 'sales order'.($so->count() === 1 ? '' : 's').' '.$soList;
+        if ($invoiceList !== '') {
+            $orders[] = 'invoice'.(count($invoiceParts) === 1 ? '' : 's').' '.$invoiceList;
+        }
+        if ($orderList !== '') {
+            $orders[] = 'sales order'.(count($orderParts) === 1 ? '' : 's').' '.$orderList;
         }
         if ($poList !== '') {
-            $orders[] = 'purchase order'.($po->count() === 1 ? '' : 's').' '.$poList;
+            $orders[] = 'purchase order'.($poRows->count() === 1 ? '' : 's').' '.$poList;
         }
         $orderBit = $orders === [] ? 'one or more orders' : implode('; ', $orders);
 
@@ -1314,6 +1370,21 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
         }
 
         return count($itemIds).' items'.$codeBit.' can\'t be deleted because they have '.$orderBit.'. Mark them Inactive instead.';
+    }
+
+    protected function deskFlashDocHtml(string $number, ?string $url = null): string
+    {
+        $number = trim($number);
+        if ($number === '') {
+            return '';
+        }
+
+        $attrs = 'class="desk-flash-doc" data-no-excel-copy data-copy-text="'.e($number).'" title="Click to copy '.$number.'"';
+        if ($url) {
+            return '<a '.$attrs.' href="'.e($url).'" wire:navigate.hover>'.e($number).'</a>';
+        }
+
+        return '<span '.$attrs.' role="button" tabindex="0">'.e($number).'</span>';
     }
 
     public function toggleInactive(int $id): void
@@ -2042,8 +2113,33 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
                         class="desk-flash"
                         role="status"
                         data-flash-repeat="1"
+                        data-no-excel-copy
                         wire:key="items-list-status-{{ $listStatusTick }}"
-                    >{{ filled($listStatus) ? $listStatus : session('status') }}</div>
+                        x-on:click="
+                            const doc = $event.target.closest('[data-copy-text]');
+                            if (!doc) return;
+                            if ($event.metaKey || $event.ctrlKey || $event.shiftKey || $event.altKey) return;
+                            const text = doc.getAttribute('data-copy-text') || '';
+                            if (!text) return;
+                            $event.preventDefault();
+                            $event.stopPropagation();
+                            const done = () => {
+                                const prev = doc.getAttribute('title') || '';
+                                doc.setAttribute('title', 'Copied!');
+                                doc.classList.add('is-copied');
+                                setTimeout(() => { doc.setAttribute('title', prev); doc.classList.remove('is-copied'); }, 900);
+                            };
+                            if (navigator.clipboard && window.isSecureContext) {
+                                navigator.clipboard.writeText(text).then(done).catch(() => {});
+                            } else {
+                                const ta = document.createElement('textarea');
+                                ta.value = text; ta.setAttribute('data-no-excel-copy','');
+                                document.body.appendChild(ta); ta.select();
+                                try { document.execCommand('copy'); done(); } catch (e) {}
+                                document.body.removeChild(ta);
+                            }
+                        "
+                    >{!! filled($listStatus) ? $listStatus : e(session('status')) !!}</div>
                 @endif
 
                 <div class="desk-toolbar items-toolbar" wire:ignore>

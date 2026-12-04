@@ -28,5 +28,6 @@ class StoreProduct
         public ?string $upc = null,
         public float $tax_rate = 0.0,
         public ?string $promo_badge = null,
+        public ?float $stock = null,
     ) {}
 }

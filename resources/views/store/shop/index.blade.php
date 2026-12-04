@@ -13,24 +13,15 @@
     if (request()->filled('sort') && request('sort') !== 'newest') $filterCount++;
 @endphp
 
+@include('store.partials.page_hero', ['eyebrow' => is_array($promotion_cards ?? null) ? 'Volume deals' : 'Wholesale catalog', 'title' => $heading, 'sub' => $heading_sub ?? null, 'img' => is_array($promotion_cards ?? null) ? 3 : 1, 'crumbs' => [['Shop', route('ecommerce.shop')], [$heading, null]], 'chips' => [number_format($products->total()).' products', 'Live POS inventory', 'Case-pack pricing']])
+@if(is_array($promotion_cards ?? null))
 <section class="bg-white border-b border-line">
-    <div class="max-w-[1400px] mx-auto px-4 py-5 md:py-10 flex flex-wrap items-end justify-between gap-4">
-        <div>
-            <p class="text-[11px] uppercase tracking-[0.18em] text-black/40 font-bold mb-1 hidden md:block">Wholesale catalog</p>
-            <h1 class="gc-serif text-3xl md:text-5xl">{{ $heading }}</h1>
-            @if(! empty($heading_sub))
-                <p class="text-base text-black/70 mt-1 md:mt-2 font-semibold">{{ $heading_sub }}</p>
-            @endif
-            <p class="text-sm text-black/50 mt-1 md:mt-2">{{ $products->total() }} products · live POS inventory</p>
-        </div>
-    </div>
-    @if(is_array($promotion_cards ?? null))
-        <div class="max-w-[1400px] mx-auto px-4 pb-6 md:pb-8">
+        <div class="max-w-[1400px] mx-auto px-4 pt-6 pb-6 md:pt-8 md:pb-8">
             @if(count($promotion_cards))
                 <div class="flex flex-wrap gap-2 mb-4 text-sm font-semibold">
-                    <a href="{{ route('ecommerce.promotions') }}" @class(['rounded-full px-4 py-1.5 border', 'bg-[#b71c1c] text-white border-[#b71c1c]' => ! $active_promotion_id, 'border-line text-black/70 hover:border-[#e53935]' => $active_promotion_id])>All deals</a>
+                    <a href="{{ route('ecommerce.promotions') }}" @class(['rounded-full px-4 py-1.5 border', 'bg-[#13294b] text-white border-[#13294b]' => ! $active_promotion_id, 'border-line text-black/70 hover:border-[#c8102e]' => $active_promotion_id])>All deals</a>
                     @foreach($promotion_cards as $p)
-                        <a href="{{ $p['href'] }}" @class(['rounded-full px-4 py-1.5 border', 'bg-[#b71c1c] text-white border-[#b71c1c]' => $active_promotion_id === $p['id'], 'border-line text-black/70 hover:border-[#e53935]' => $active_promotion_id !== $p['id']])>{{ $p['title'] }}</a>
+                        <a href="{{ $p['href'] }}" @class(['rounded-full px-4 py-1.5 border', 'bg-[#13294b] text-white border-[#13294b]' => $active_promotion_id === $p['id'], 'border-line text-black/70 hover:border-[#c8102e]' => $active_promotion_id !== $p['id']])>{{ $p['title'] }}</a>
                     @endforeach
                 </div>
                 @unless($active_promotion_id)
@@ -42,12 +33,12 @@
                 @endunless
             @else
                 <div class="rounded-xl border border-dashed border-line p-6 text-center text-sm text-black/55">
-                    No promotions are running right now — check back soon or <a href="{{ route('ecommerce.shop') }}" class="font-semibold text-[#b71c1c]">browse the full catalog</a>.
+                    No promotions are running right now — check back soon or <a href="{{ route('ecommerce.shop') }}" class="font-semibold text-[#13294b]">browse the full catalog</a>.
                 </div>
             @endif
         </div>
-    @endif
 </section>
+@endif
 
 {{-- Mobile app-style filter trigger (shop only) --}}
 <div class="lg:hidden sticky top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-40 bg-white/95 backdrop-blur border-b border-line">

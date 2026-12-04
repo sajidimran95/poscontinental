@@ -190,6 +190,7 @@ new #[Layout('layouts.app'), Title('Payments')] class extends Component
         if ($checkTerm !== '') {
             $like = '%'.$checkTerm.'%';
             $checkHits = InvoicePayment::query()
+                ->whereNull('voided_at')
                 ->whereHas('invoice', fn ($q) => $q->where('company_id', $companyId))
                 ->where(function ($q) use ($like) {
                     $q->where('check_number', 'like', $like)
@@ -241,6 +242,7 @@ new #[Layout('layouts.app'), Title('Payments')] class extends Component
         if ($checkInvoiceIds !== []) {
             $bouncedIds = InvoicePayment::query()
                 ->whereIn('invoice_id', $checkInvoiceIds)
+                ->whereNull('voided_at')
                 ->where('payment_method', InvoicePayment::RETURNED_CHECK_METHOD)
                 ->pluck('comments')
                 ->map(fn ($c) => preg_match('/#(\d+)/', (string) $c, $m) ? (int) $m[1] : 0)
@@ -307,6 +309,7 @@ new #[Layout('layouts.app'), Title('Payments')] class extends Component
             ->join('invoices as i', 'i.id', '=', 'ip.invoice_id')
             ->leftJoin('customers as c', 'c.id', '=', 'i.customer_id')
             ->where('i.company_id', $companyId)
+            ->whereNull('ip.voided_at')
             ->when($customerId, fn ($q) => $q->where('i.customer_id', $customerId))
             ->when($from !== '', fn ($q) => $q->where('ip.payment_date', '>=', $from))
             ->when($to !== '', fn ($q) => $q->where('ip.payment_date', '<=', $to))

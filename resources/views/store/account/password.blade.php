@@ -1,9 +1,12 @@
 @extends('store.layouts.store')
 @section('title', 'Password')
 @section('content')
+@include('store.partials.page_hero', ['deskOnly' => true, 'eyebrow' => 'Account', 'title' => 'Change password', 'img' => 1, 'crumbs' => [['Account', route('ecommerce.account')], ['Password', null]], 'sub' => 'Keep your wholesale account secure.'])
 <div class="ecom-acc max-w-md mx-auto px-4 py-10">
     @include('store.account.partials.mobile_topbar', ['title' => 'Password'])
-    <h1 class="text-2xl font-semibold mb-6 ecom-acc-desktop-only">Change password</h1>
+        @if(! empty($group_name))
+        <p class="text-sm text-black/60 mb-4">This changes the password of your group login “{{ $group_name }}”, used for all of its stores.</p>
+    @endif
     <div class="ecom-acc-card ecom-acc-form ecom-acc-mobile-only">
         <form method="post" class="space-y-3">
             @csrf

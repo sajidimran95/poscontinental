@@ -9,6 +9,7 @@ class InvoicePayment extends Model
 {
     protected $fillable = [
         'invoice_id', 'payment_date', 'payment_method', 'check_number', 'amount', 'comments', 'user_id',
+        'voided_at', 'voided_by', 'void_note',
     ];
 
     public const RETURNED_CHECK_METHOD = 'Returned Check';
@@ -48,11 +49,32 @@ class InvoicePayment extends Model
         return [
             'payment_date' => 'date',
             'amount' => 'decimal:4',
+            'voided_at' => 'datetime',
         ];
     }
 
     public function invoice(): BelongsTo
     {
         return $this->belongsTo(Invoice::class);
+    }
+
+    public function voidedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'voided_by');
+    }
+
+    public function isVoided(): bool
+    {
+        return $this->voided_at !== null;
+    }
+
+    public function scopeActive($query)
+    {
+        return $query->whereNull('voided_at');
+    }
+
+    public function scopeVoided($query)
+    {
+        return $query->whereNotNull('voided_at');
     }
 }

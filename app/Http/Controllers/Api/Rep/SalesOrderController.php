@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\Rep\CreateSalesOrderFromRep;
 use App\Services\Rep\SalesRepScope;
 use App\Support\ApiResponse;
+use App\Support\SalesAppApi\FieldMap;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -24,23 +25,31 @@ class SalesOrderController extends Controller
         $user = $request->user();
         $perPage = min(max((int) $request->input('per_page', 25), 1), 100);
 
+        $orderNumberCol = FieldMap::local('order', 'order_number');
+        $poCol = FieldMap::local('order', 'customer_po_no');
+        $refCol = FieldMap::local('order', 'reference_no');
+        $customerCodeCol = FieldMap::local('customer', 'customer_id');
+        $companyNameCol = FieldMap::local('customer', 'company_name');
+        $customerFk = FieldMap::local('order', 'customer_id');
+        $statusCol = FieldMap::local('order', 'status');
+
         $query = SalesRepScope::salesOrdersQuery($user)
             ->with(['customer:id,customer_id,company_name', 'salesRep:id,name'])
-            ->when($request->filled('customer_id'), function ($q) use ($request, $user) {
+            ->when($request->filled('customer_id'), function ($q) use ($request, $user, $customerFk) {
                 $customer = Customer::query()->findOrFail($request->integer('customer_id'));
                 SalesRepScope::assertCustomerAccess($user, $customer);
-                $q->where('customer_id', $customer->id);
+                $q->where($customerFk, $customer->id);
             })
-            ->when($request->filled('status'), fn ($q) => $q->where('status', $request->string('status')))
-            ->when($request->filled('search'), function ($q) use ($request) {
+            ->when($request->filled('status'), fn ($q) => $q->where($statusCol, $request->string('status')))
+            ->when($request->filled('search'), function ($q) use ($request, $orderNumberCol, $poCol, $refCol, $customerCodeCol, $companyNameCol) {
                 $term = '%'.$request->string('search').'%';
-                $q->where(function ($inner) use ($term) {
-                    $inner->where('order_number', 'like', $term)
-                        ->orWhere('customer_po_no', 'like', $term)
-                        ->orWhere('reference_no', 'like', $term)
-                        ->orWhereHas('customer', function ($c) use ($term) {
-                            $c->where('company_name', 'like', $term)
-                                ->orWhere('customer_id', 'like', $term);
+                $q->where(function ($inner) use ($term, $orderNumberCol, $poCol, $refCol, $customerCodeCol, $companyNameCol) {
+                    $inner->where($orderNumberCol, 'like', $term)
+                        ->orWhere($poCol, 'like', $term)
+                        ->orWhere($refCol, 'like', $term)
+                        ->orWhereHas('customer', function ($c) use ($term, $customerCodeCol, $companyNameCol) {
+                            $c->where($companyNameCol, 'like', $term)
+                                ->orWhere($customerCodeCol, 'like', $term);
                         });
                 });
             })
@@ -73,6 +82,9 @@ class SalesOrderController extends Controller
     {
         /** @var User $user */
         $user = $request->user();
+
+        $payload = FieldMap::normalizeRequest($request->all());
+        $request->merge($payload);
 
         $data = $request->validate([
             'customer_id' => 'required|integer|exists:customers,id',

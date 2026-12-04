@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Customer;
+use App\Models\CustomerGroup;
 use App\Models\CustomerItemPrice;
 use App\Models\Category;
 use App\Models\Invoice;
@@ -334,6 +335,9 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
     public string $customerTypeQuery = '';
 
     public string $customerPickedLabel = '';
+
+    /** Customer group picker: lists the group's stores to pick the order customer from. */
+    public ?int $customerGroupId = null;
 
     public bool $showShipBrowse = false;
 
@@ -843,6 +847,7 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
             'comments', 'freight', 'trade_discount', 'miscellaneous', 'tax', 'taxManual', 'orderTaxScheduleId',
             'lines', 'boxes', 'customerAlert', 'creditWarning', 'taxExemptWarning',
             'itemEntry', 'browseSearch', 'showBrowse', 'browseCategoryId', 'browseSubcategoryId', 'browseNewOnly',
+            'customerGroupId',
         ];
     }
 
@@ -1736,6 +1741,21 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
             );
         }
 
+        // Customer group picker (General tab): the stores of the chosen group.
+        $customerGroups = collect();
+        $groupCustomers = collect();
+        if ($onGeneral) {
+            $customerGroups = CustomerGroup::pickerOptions((int) $companyId);
+            if ($this->customerGroupId && $customerGroups->contains('id', $this->customerGroupId)) {
+                $groupCustomers = Customer::orderForNameSearch(
+                    Customer::query()
+                        ->where('company_id', $companyId)
+                        ->where('customer_group_id', $this->customerGroupId)
+                        ->where('is_inactive', false)
+                )->limit(200)->get(['id', 'customer_id', 'company_name', 'contact', 'city', 'state']);
+            }
+        }
+
         $customers = collect();
 
         $selectedCustomer = null;
@@ -1888,6 +1908,8 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
                 });
             })(),
             'browseCustomers' => $browseCustomers,
+            'customerGroups' => $customerGroups,
+            'groupCustomers' => $groupCustomers,
             'isTypingCustomer' => $isTypingCustomer,
             'browseCategories' => $this->showBrowse
                 ? collect(Cache::remember(
@@ -3675,6 +3697,17 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
     {
         $this->customerPickedLabel = $customer ? $this->customerLookupLabel($customer) : '';
         $this->customerTypeQuery = $this->customerPickedLabel;
+        // Group picker follows the chosen customer (its group, or none) when the group column was loaded.
+        if (! $customer) {
+            $this->customerGroupId = null;
+        } elseif (array_key_exists('customer_group_id', $customer->getAttributes())) {
+            $this->customerGroupId = $customer->customer_group_id ? (int) $customer->customer_group_id : null;
+        }
+    }
+
+    public function updatedCustomerGroupId($value): void
+    {
+        $this->customerGroupId = filled($value) ? (int) $value : null;
     }
 
     public function toggleShipBrowse(): void
@@ -5146,6 +5179,9 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
             $this->showLineMessageAlert = $msg !== '' || $instr !== '';
             $this->refreshSelectedLineStock($existingIndex, $item);
             $this->taxManual = false;
+            // Always keep selection on the matched line so batch/F2 paths can scroll to it.
+            $this->selectedLineIndex = $existingIndex;
+            $this->syncLineContextHeader($existingIndex);
             if (! $this->deferLineSideEffects) {
                 $this->refreshCreditWarning();
                 $this->suggestTax();
@@ -5178,13 +5214,28 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
                     if (!el) return;
                     const grid = el.closest('.so-items-grid');
                     if (grid) {
-                        const extra = 12;
+                        const pad = 10;
                         const gridRect = grid.getBoundingClientRect();
                         const elRect = el.getBoundingClientRect();
-                        grid.scrollTop += (elRect.bottom - gridRect.bottom) + extra;
+                        // Scroll both directions so an already-on-order line above the fold is found.
+                        if (elRect.top < gridRect.top + pad) {
+                            grid.scrollTop += (elRect.top - gridRect.top) - pad;
+                        } else if (elRect.bottom > gridRect.bottom - pad) {
+                            grid.scrollTop += (elRect.bottom - gridRect.bottom) + pad;
+                        }
                     } else {
-                        el.scrollIntoView({ block: 'end', inline: 'nearest' });
+                        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
                     }
+                    el.classList.remove('is-scan-flash');
+                    void el.offsetWidth;
+                    el.classList.add('is-scan-flash');
+                    el.style.outline = '2px solid #fbbf24';
+                    el.style.outlineOffset = '-2px';
+                    window.setTimeout(() => {
+                        el.classList.remove('is-scan-flash');
+                        el.style.outline = '';
+                        el.style.outlineOffset = '';
+                    }, 1100);
                 });
             });
         JS);
@@ -6189,6 +6240,37 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
                                 </div>
                             @endif
 
+                            @if ($customerGroups->isNotEmpty())
+                                <div class="so-form-row">
+                                    <label class="so-form-lbl" for="so_customer_group">Customer Group</label>
+                                    <div class="so-form-ctl">
+                                        <select id="so_customer_group" wire:model.live="customerGroupId" class="so-input" aria-label="Customer group" @disabled($viewMode)>
+                                            <option value="">— None —</option>
+                                            @foreach ($customerGroups as $cg)
+                                                <option value="{{ $cg->id }}">{{ $cg->name }}</option>
+                                            @endforeach
+                                        </select>
+                                        @if ($customerGroupId && ! $viewMode)
+                                            <div role="listbox" aria-label="Stores in this group" style="display:flex;flex-wrap:wrap;gap:0.3rem;margin-top:0.35rem;max-height:7.5rem;overflow:auto">
+                                                @forelse ($groupCustomers as $gc)
+                                                    <button
+                                                        type="button"
+                                                        wire:key="so-grp-store-{{ $gc->id }}"
+                                                        wire:click="pickCustomer({{ $gc->id }})"
+                                                        role="option"
+                                                        aria-selected="{{ (int) $customer_id === (int) $gc->id ? 'true' : 'false' }}"
+                                                        @class(['desk-btn desk-btn-sm', 'is-on' => (int) $customer_id === (int) $gc->id])
+                                                        title="{{ collect([$gc->contact, $gc->city, $gc->state])->filter()->implode(' · ') }}"
+                                                    >{{ $gc->customer_id }} — {{ $gc->company_name ?: $gc->contact }}</button>
+                                                @empty
+                                                    <span class="text-slate-500" style="font-size:12px">No active stores in this group.</span>
+                                                @endforelse
+                                            </div>
+                                        @endif
+                                    </div>
+                                </div>
+                            @endif
+
                             <div class="so-form-row">
                                 <label class="so-form-lbl so-field-req" for="customer_id">Customer</label>
                                 <div class="so-form-ctl" style="position:relative">
@@ -6508,6 +6590,8 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
                             <tbody>
                                 @foreach ($lines as $i => $line)
                                     @php
+                                        // Livewire may rehydrate line keys as strings; cast so is-selected matches.
+                                        $i = (int) $i;
                                         $filled = filled($line['item_code'] ?? null);
                                         if (! $filled) {
                                             continue;
@@ -6519,7 +6603,7 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
                                     <tr
                                         wire:key="so-line-{{ $i }}"
                                         id="so-line-row-{{ $i }}"
-                                        @class(['is-selected' => $selectedLineIndex === $i, 'is-filled' => $filled])
+                                        @class(['is-selected' => $selectedLineIndex !== null && (int) $selectedLineIndex === $i, 'is-filled' => $filled])
                                         wire:click="selectLine({{ $i }})"
                                         @contextmenu="openCtx($event, {{ $i }})"
                                     >
@@ -6547,7 +6631,7 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
                                         </td>
                                         <td class="col-uom">{{ $filled ? ($line['uom'] ?: '—') : '—' }}</td>
                                         <td class="col-qty">
-                                            @if ($selectedLineIndex === $i && ! $viewMode && $filled)
+                                            @if ($selectedLineIndex !== null && (int) $selectedLineIndex === $i && ! $viewMode && $filled)
                                                 <div class="so-qty-stepper" wire:click.stop>
                                                     <button type="button" class="so-qty-btn" wire:click="adjustLineQty({{ $i }}, -1)" aria-label="Decrease qty">−</button>
                                                     <input
@@ -6567,7 +6651,7 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
                                             @endif
                                         </td>
                                         <td class="col-num">
-                                            @if ($selectedLineIndex === $i && ! $viewMode && $filled && $canChangePrice)
+                                            @if ($selectedLineIndex !== null && (int) $selectedLineIndex === $i && ! $viewMode && $filled && $canChangePrice)
                                                 <input
                                                     type="text"
                                                     inputmode="decimal"
@@ -6586,7 +6670,7 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
                                             @endif
                                         </td>
                                         <td class="col-num">
-                                            @if ($selectedLineIndex === $i && ! $viewMode && $filled)
+                                            @if ($selectedLineIndex !== null && (int) $selectedLineIndex === $i && ! $viewMode && $filled)
                                                 <input
                                                     wire:model.blur="lines.{{ $i }}.unit_discount"
                                                     wire:click.stop

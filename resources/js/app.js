@@ -1072,6 +1072,24 @@ function initExcelGrid() {
                 return;
             }
         }
+        // Let normal copy win for flash/status text (invoice/order #) or any non-grid selection.
+        const selObj = window.getSelection ? window.getSelection() : null;
+        const selectedText = selObj ? String(selObj) : '';
+        if (selectedText.length) {
+            const node = selObj.anchorNode;
+            const el = node && (node.nodeType === 1 ? node : node.parentElement);
+            if (el && el.closest) {
+                if (el.closest('.desk-flash, .desk-flash-doc, [data-no-excel-copy]')) {
+                    return;
+                }
+                if (! el.closest(GRID)) {
+                    return;
+                }
+            }
+        }
+        if (e.target && e.target.closest && e.target.closest('.desk-flash, .desk-flash-doc, [data-no-excel-copy]')) {
+            return;
+        }
         const table = activeGrid(e.target);
         if (! table || ! isGrid(table)) {
             return;

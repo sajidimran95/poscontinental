@@ -31,6 +31,15 @@ class StoreCartController extends StoreController
         ]);
         $this->cart->add((int) $data['item_id'], (float) ($data['quantity'] ?? 1));
 
+        // Product cards add in the background (no page reload) and only need the new badge count.
+        if ($request->expectsJson() && ! $request->boolean('buy_now')) {
+            return response()->json([
+                'ok' => true,
+                'message' => 'Added to cart.',
+                'count' => $this->cart->badgeCount(),
+            ]);
+        }
+
         if ($request->boolean('buy_now')) {
             return redirect()->route('ecommerce.checkout');
         }

@@ -2,8 +2,10 @@
 
 namespace App\Providers;
 
+use App\Sync\Desktop\DesktopDatabase;
 use App\Sync\SyncNode;
 use App\Sync\SyncSchema;
+use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\Events\MigrationsEnded;
 use Illuminate\Foundation\Http\Middleware\ConvertEmptyStringsToNull;
@@ -58,6 +60,22 @@ class SyncServiceProvider extends ServiceProvider
                 report($e);
             }
         });
+
+        // Desktop app: NativePHP runs "migrate" before the window opens, before DesktopRuntime starts the
+        // bundled MySQL, so that migrate failed on every start and was tried again on the next one.
+        // On a PC that is set up, start MySQL first (a new PC gets its tables in the setup screen).
+        if (SyncNode::isClient() && config('nativephp-internal.running') && $this->app->runningInConsole()) {
+            Event::listen(CommandStarting::class, function (CommandStarting $event) {
+                if ($event->command !== 'migrate' || ! SyncNode::isConfigured() || DesktopDatabase::isRunning()) {
+                    return;
+                }
+                try {
+                    DesktopDatabase::start();
+                } catch (\Throwable $e) {
+                    report($e);
+                }
+            });
+        }
 
         $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
             if (SyncNode::isClient()) {

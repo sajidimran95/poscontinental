@@ -3,9 +3,12 @@
 namespace App\Http\Controllers\Store;
 
 use App\Models\Customer;
+use App\Models\CustomerGroup;
 use App\Models\EcomCustomerLicense;
 use App\Support\Store\StoreCart;
+use App\Support\Store\StoreGroupSession;
 use App\Support\Store\WholesaleAccount;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -19,7 +22,7 @@ class StoreAuthController extends StoreController
     public function showLogin()
     {
         if ($this->customer()) {
-            return redirect()->route('ecommerce.account');
+            return redirect()->route('ecommerce.home');
         }
 
         return view('store.auth.login');
@@ -33,6 +36,21 @@ class StoreAuthController extends StoreController
         ]);
 
         $login = mb_strtolower(trim($data['login']));
+
+        // Customer group login: one login for an owner's stores (checked before store logins).
+        try {
+            $group = CustomerGroup::query()
+                ->where('company_id', $this->companyId())
+                ->where('login_id', CustomerGroup::normalizeLoginId($login))
+                ->first();
+        } catch (QueryException) {
+            $group = null; // groups migration not run yet
+        }
+        $groupPasswordOk = $group && Hash::check($data['password'], (string) $group->password);
+        if ($groupPasswordOk && $group->is_active) {
+            return $this->loginGroup($request, $group);
+        }
+
         $customer = Customer::query()
             ->where('company_id', $this->companyId())
             ->where('is_inactive', false)
@@ -42,14 +60,91 @@ class StoreAuthController extends StoreController
             ->first();
 
         if (! $customer || ! Hash::check($data['password'], (string) $customer->portal_password)) {
-            throw ValidationException::withMessages(['login' => 'Invalid email or password.']);
+            throw ValidationException::withMessages(['login' => $groupPasswordOk
+                ? 'This group login is turned off. Please contact us.'
+                : 'Invalid email or password.']);
         }
 
         Auth::guard('customer')->login($customer, $request->boolean('remember'));
         $request->session()->regenerate();
+        StoreGroupSession::forget();
         $this->cart->mergeGuestInto($customer);
 
-        return redirect()->intended(route('ecommerce.account'));
+        return $this->redirectAfterLogin($request);
+    }
+
+    /**
+     * After a store sign-in go back to the store page that asked for it, else to the storefront.
+     * The browser session is shared with the POS, so the page waiting there can be a POS page;
+     * that one is left for the POS sign-in instead of sending the customer to the POS login.
+     */
+    private function redirectAfterLogin(Request $request)
+    {
+        $intended = (string) $request->session()->get('url.intended', '');
+        if ($intended !== '' && $this->isStoreUrl($request, $intended)) {
+            $request->session()->forget('url.intended');
+
+            return redirect()->to($intended);
+        }
+
+        return redirect()->route('ecommerce.home');
+    }
+
+    private function isStoreUrl(Request $request, string $url): bool
+    {
+        $parts = parse_url($url);
+        if (! is_array($parts)) {
+            return false;
+        }
+
+        $host = $parts['host'] ?? null;
+        if ($host !== null && strcasecmp($host, $request->getHost()) !== 0) {
+            return false;
+        }
+
+        $path = '/'.trim((string) ($parts['path'] ?? ''), '/');
+        $shopPath = '/'.trim((string) parse_url(route('ecommerce.shop'), PHP_URL_PATH), '/');
+
+        return $path === $shopPath || str_starts_with($path, $shopPath.'/');
+    }
+
+    private function loginGroup(Request $request, CustomerGroup $group)
+    {
+        $store = StoreGroupSession::defaultStore($group);
+        if (! $store) {
+            throw ValidationException::withMessages(['login' => 'No active stores are linked to this group login yet. Please contact us.']);
+        }
+
+        $remember = $request->boolean('remember');
+        Auth::guard('customer')->login($store, $remember);
+        $request->session()->regenerate();
+        StoreGroupSession::start($group, $remember);
+        $group->forceFill(['last_login_at' => now(), 'last_customer_id' => $store->id])->save();
+        $this->cart->mergeGuestInto($store);
+
+        return $this->redirectAfterLogin($request)
+            ->with('success', 'Signed in as '.$group->name.'. Ordering for '.$store->displayName().' — use “Ordering for” at the top to switch store.');
+    }
+
+    /** Group login: order for another store of the same group. */
+    public function switchStore(Request $request)
+    {
+        $group = StoreGroupSession::group();
+        abort_unless($group, 403);
+
+        $storeId = (int) $request->input('customer_id');
+        if (! StoreGroupSession::stores($group)->contains('id', $storeId)) {
+            return back()->with('error', 'That store is not part of your group login.');
+        }
+
+        $store = Customer::query()->findOrFail($storeId);
+        $remember = StoreGroupSession::remembers();
+        Auth::guard('customer')->login($store, $remember);
+        StoreGroupSession::start($group, $remember);
+        $group->forceFill(['last_customer_id' => $store->id])->save();
+
+        return redirect()->back(302, [], route('ecommerce.account'))
+            ->with('success', 'Now ordering for '.$store->displayName().'.');
     }
 
     public function showRegister()
@@ -160,6 +255,7 @@ class StoreAuthController extends StoreController
     public function logout(Request $request)
     {
         Auth::guard('customer')->logout();
+        StoreGroupSession::forget();
         $request->session()->regenerateToken();
 
         return redirect()->route('ecommerce.home');

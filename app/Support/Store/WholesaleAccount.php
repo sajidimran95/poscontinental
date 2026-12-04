@@ -13,7 +13,8 @@ class WholesaleAccount
     public const REJECTED = 'rejected';
 
     /**
-     * Online-store approval. Accounts created in the POS with Customer App access count as approved.
+     * Online-store approval. Accounts created in the POS with Customer App access count as approved,
+     * and so do stores the staff added to a customer group while the group login is ordering for them.
      */
     public static function status(Customer $customer): string
     {
@@ -22,7 +23,11 @@ class WholesaleAccount
             return $status;
         }
 
-        return $customer->portal_active ? self::APPROVED : self::PENDING;
+        if ($customer->portal_active || StoreGroupSession::covers($customer)) {
+            return self::APPROVED;
+        }
+
+        return self::PENDING;
     }
 
     public static function isApproved(Customer $customer): bool

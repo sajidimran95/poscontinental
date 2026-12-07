@@ -130,9 +130,10 @@ class EcomAdminReportController extends EcomAdminController
             ->limit(10)
             ->get();
 
+        // ONLY_FULL_GROUP_BY: group by column, not COALESCE(...).
         $statusRows = $orders()
             ->selectRaw("COALESCE(m.ecom_status, 'placed') as st, COUNT(*) as n, COALESCE(SUM(o.total), 0) as amount")
-            ->groupBy(DB::raw("COALESCE(m.ecom_status, 'placed')"))
+            ->groupBy('m.ecom_status')
             ->get()
             ->keyBy('st');
         $statuses = collect(EcomOrderStatus::ALL)->map(fn ($label, $key) => [

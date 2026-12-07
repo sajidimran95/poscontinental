@@ -29,6 +29,7 @@ Thumbs.db
 
 # Desktop / NativePHP build artifacts
 .env.desktop
+.env.desktop-*
 /dist
 /extras
 /nativephp

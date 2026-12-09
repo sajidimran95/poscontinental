@@ -329,6 +329,9 @@ Route::middleware('auth:sanctum')->group(function () {
 
             $order->update(['subtotal' => $subtotal, 'total' => $subtotal]);
 
+            $itemIds = collect($resolved)->pluck('item.id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+            app(\App\Services\InventoryService::class)->syncAllocatedQty($itemIds);
+
             return $order->load('lines');
         });
 

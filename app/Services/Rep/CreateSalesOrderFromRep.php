@@ -6,6 +6,7 @@ use App\Models\Customer;
 use App\Models\Item;
 use App\Models\SalesOrder;
 use App\Models\User;
+use App\Services\InventoryService;
 use App\Support\ItemPricing;
 use App\Support\StockPolicy;
 use Illuminate\Support\Facades\DB;
@@ -45,6 +46,7 @@ class CreateSalesOrderFromRep
             ], $this->headerFromPayload($rep, $customer, $payload)));
 
             $this->attachLines($rep, $customer, $order, $payload['lines']);
+            $this->syncAllocatedForOrder($order);
 
             return $order->fresh(['lines', 'customer', 'salesRep']);
         });
@@ -57,15 +59,37 @@ class CreateSalesOrderFromRep
         abort_unless($order->status === 'New' && ! $order->invoice()->exists(), 403, 'This order cannot be edited.');
 
         return DB::transaction(function () use ($rep, $customer, $order, $payload) {
+            $previousItemIds = $order->lines()->pluck('item_id')->filter()->map(fn ($id) => (int) $id)->all();
+
             $order->lines()->delete();
+            // Clear stale allocation before stock checks on the replacement lines.
+            if ($previousItemIds !== []) {
+                app(InventoryService::class)->syncAllocatedQty($previousItemIds);
+            }
+
             $order->update(array_merge([
                 'customer_id' => $customer->id,
             ], $this->headerFromPayload($rep, $customer, $payload)));
 
             $this->attachLines($rep, $customer, $order, $payload['lines']);
+            $this->syncAllocatedForOrder($order, $previousItemIds);
 
             return $order->fresh(['lines', 'customer', 'salesRep', 'invoice']);
         });
+    }
+
+    /** @param  list<int>  $extraItemIds */
+    private function syncAllocatedForOrder(SalesOrder $order, array $extraItemIds = []): void
+    {
+        $itemIds = $order->lines()->pluck('item_id')
+            ->merge($extraItemIds)
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+
+        app(InventoryService::class)->syncAllocatedQty($itemIds);
     }
 
     private function headerFromPayload(User $rep, Customer $customer, array $payload): array

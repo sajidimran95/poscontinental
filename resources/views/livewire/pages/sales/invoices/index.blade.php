@@ -132,21 +132,27 @@ new #[Layout('layouts.app'), Title('Invoices')] class extends Component
             ->when($this->search !== '', function ($q) {
                 $raw = trim($this->search);
                 $q->where(function ($inner) use ($raw) {
+                    // Digits (3+): invoice #, order #, and customer number.
                     if (preg_match('/^[0-9]{3,}$/', $raw)) {
                         $prefix = $raw.'%';
                         \App\Support\DesktopDocumentNumber::constrainSearch($inner, 'invoice_number', $raw);
                         $inner->orWhereHas('salesOrder', fn ($o) => $o->where('order_number', 'like', $prefix)
-                            ->orWhere('order_number', 'like', '%-'.$raw));
+                            ->orWhere('order_number', 'like', '%-'.$raw))
+                            ->orWhereHas('customer', fn ($c) => $c->where('customer_id', $raw)
+                                ->orWhere('customer_id', 'like', $prefix));
 
                         return;
                     }
                     $term = '%'.$raw.'%';
                     \App\Support\DesktopDocumentNumber::constrainSearch($inner, 'invoice_number', $raw);
-                    $inner->orWhereHas('customer', function ($c) use ($term) {
+                    $inner->orWhereHas('customer', function ($c) use ($term, $raw) {
                         $c->where('company_name', 'like', $term)
-                            ->orWhere('customer_id', 'like', $term);
+                            ->orWhere('customer_id', 'like', $term)
+                            ->orWhere('customer_id', $raw)
+                            ->orWhere('contact', 'like', $term);
                     })
-                        ->orWhereHas('salesOrder', fn ($o) => $o->where('order_number', 'like', $term));
+                        ->orWhereHas('salesOrder', fn ($o) => $o->where('order_number', 'like', $term)
+                            ->orWhere('bill_to_name', 'like', $term));
                 });
             });
 
@@ -1256,7 +1262,7 @@ new #[Layout('layouts.app'), Title('Invoices')] class extends Component
                         id="invoices-search" data-pos-search
                         type="search"
                         wire:model.live.debounce.300ms="search"
-                        placeholder="Invoice #, order #, customer, check #…"
+                        placeholder="Invoice #, customer #, order #, customer name…"
                         class="desk-search orders-search-input"
                         aria-label="Search Invoices"
                     />

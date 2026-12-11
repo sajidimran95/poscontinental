@@ -81,6 +81,13 @@ class ParkedSaleService
     {
         abort_unless((int) $customer->company_id === (int) $user->company_id, 403);
 
+        // Empty carts are never auto-parked (customer-only drafts stay out of Parked list).
+        if ($lineCount < 1 || empty($payload['lines'] ?? null)) {
+            $this->forgetWindow($user, $windowId);
+
+            return new ParkedSale;
+        }
+
         if ($label === '') {
             $label = $customer->company_name ?: $customer->contact ?: ('Customer #'.$customer->id);
         }

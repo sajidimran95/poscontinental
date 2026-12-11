@@ -862,7 +862,8 @@ class InventoryService
             ->selectRaw('sales_order_lines.item_id, SUM(COALESCE(sales_order_lines.qty_ordered, 0)) as qty')
             ->join('sales_orders', 'sales_orders.id', '=', 'sales_order_lines.sales_order_id')
             ->whereIn('sales_order_lines.item_id', $ids)
-            ->whereNotIn('sales_orders.status', ['Invoiced', 'Cancelled', 'Closed', 'Void'])
+            // Credit = converted/return path — not open demand (same as reprice/open-order filters).
+            ->whereNotIn('sales_orders.status', ['Invoiced', 'Cancelled', 'Closed', 'Void', 'Credit'])
             ->whereNotExists(function ($q) {
                 $q->selectRaw('1')
                     ->from('invoices')

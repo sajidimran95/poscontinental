@@ -131,17 +131,25 @@ body.sale-page-create .pp-parked-btn:hover { background: rgba(255,255,255,.22); 
 }
 #parkedBody .pp-parked-discard {
     flex: 0 0 auto;
-    width: auto !important;
-    min-width: 4.75rem;
-    padding: 8px 12px;
-    font-size: 12px;
-    font-weight: 800;
+    width: 2.5rem !important;
+    min-width: 2.5rem;
+    height: 2.5rem;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.35rem;
+    font-weight: 700;
+    line-height: 1;
     border-radius: 8px;
     border: 1px solid #fecdd3;
     background: #fff1f2;
     color: #e11d48;
     cursor: pointer;
-    white-space: nowrap;
+}
+#parkedBody .pp-parked-discard:hover {
+    background: #ffe4e6;
+    color: #be123c;
 }
 body.sale-page-create .pp-price-input {
     width: 88px; max-width: 100%;
@@ -1374,7 +1382,7 @@ body.sale-page-create .sale-order-build__body { padding: 12px 20px 10px; gap: 8p
                     <div class="pp-parked-meta">${escapeHtml(items)} · ${money(r.total)}</div>
                     <div class="pp-parked-when">${escapeHtml(when)}</div>
                 </button>
-                <button type="button" class="pp-parked-discard" data-discard="${r.id}">Discard</button>
+                <button type="button" class="pp-parked-discard" data-discard="${r.id}" title="Remove parked sale" aria-label="Remove parked sale">&times;</button>
             </div>`;
         }).join('');
         body.querySelectorAll('[data-recall]').forEach((b) => b.onclick = () => recallParked(b.dataset.recall));

@@ -3435,6 +3435,44 @@
         background: #1e4a7a;
     }
 
+    .so-parked-row {
+        display: flex;
+        align-items: stretch;
+        border-bottom: 1px solid #e2e8f0;
+        background: #fff;
+    }
+
+    .so-parked-main {
+        flex: 1;
+        text-align: left;
+        border: 0;
+        background: transparent;
+        padding: 0.85rem 1rem;
+        cursor: pointer;
+    }
+
+    .so-parked-main:hover {
+        background: #f8fafc;
+    }
+
+    .so-parked-remove {
+        flex: 0 0 2.75rem;
+        width: 2.75rem;
+        border: 0;
+        border-left: 1px solid #fecdd3;
+        background: #fff1f2;
+        color: #e11d48;
+        font-size: 1.4rem;
+        font-weight: 700;
+        line-height: 1;
+        cursor: pointer;
+    }
+
+    .so-parked-remove:hover {
+        background: #ffe4e6;
+        color: #be123c;
+    }
+
     .so-ship-panel {
         overflow: auto;
         border: 1px solid #d5dbe3;

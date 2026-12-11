@@ -682,8 +682,12 @@ class SalePortalController extends Controller
         abort_unless($salesOrder->status === 'New' && ! $salesOrder->invoice()->exists(), 403, 'Only new orders can be deleted.');
 
         $no = $salesOrder->order_number;
-        $salesOrder->lines()->delete();
-        $salesOrder->delete();
+        DB::transaction(function () use ($salesOrder) {
+            $itemIds = $salesOrder->lines()->pluck('item_id')->filter()->map(fn ($v) => (int) $v)->all();
+            $salesOrder->lines()->delete();
+            $salesOrder->delete();
+            app(\App\Services\InventoryService::class)->syncAllocatedQty($itemIds);
+        });
 
         return redirect()->route('sale.orders')->with('status', ['success' => 1, 'msg' => 'Order '.$no.' deleted.']);
     }

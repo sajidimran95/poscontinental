@@ -9,6 +9,7 @@ use App\Livewire\Concerns\SortsDeskList;
 use App\Models\InventoryReceiving;
 use App\Models\PurchaseOrder;
 use App\Models\Supplier;
+use App\Services\InventoryService;
 use Illuminate\Support\Facades\Cache;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -408,8 +409,12 @@ new #[Layout('layouts.app'), Title('Purchase Orders')] class extends Component
             return;
         }
 
+        $itemIds = $order->lines()->pluck('item_id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
         $order->lines()->delete();
         $order->delete();
+        if ($itemIds !== []) {
+            app(InventoryService::class)->syncOnOrderQty($itemIds);
+        }
         $this->selectedId = null;
         session()->flash('status', 'Purchase order deleted.');
     }

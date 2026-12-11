@@ -24,10 +24,21 @@ class EcomAdminOrderController extends EcomAdminController
             ->paginate(20)
             ->withQueryString();
 
-        $counts = $this->ordersQuery()->reorder()
-            ->select(DB::raw("COALESCE(m.ecom_status, 'placed') as st"), DB::raw('COUNT(*) as n'))
-            ->groupBy('st')
-            ->pluck('n', 'st');
+        // Fresh aggregate query — do not reuse ordersQuery() select (sales_orders.*)
+        // or ONLY_FULL_GROUP_BY rejects the GROUP BY on production MySQL.
+        $counts = DB::table('sales_orders as o')
+            ->leftJoin('ecom_order_meta as m', 'm.sales_order_id', '=', 'o.id')
+            ->where('o.company_id', $this->companyId())
+            ->where('o.order_source', SalesOrder::SOURCE_ECOMMERCE)
+            ->groupBy('m.ecom_status')
+            ->selectRaw('m.ecom_status as st, COUNT(*) as n')
+            ->get()
+            ->reduce(function ($carry, object $row) {
+                $key = ($row->st !== null && $row->st !== '') ? (string) $row->st : 'placed';
+                $carry[$key] = (int) ($carry[$key] ?? 0) + (int) $row->n;
+
+                return $carry;
+            }, collect());
 
         return view('ecom-admin.orders.index', [
             'orders' => $orders,

@@ -130,12 +130,21 @@ class EcomAdminReportController extends EcomAdminController
             ->limit(10)
             ->get();
 
-        // ONLY_FULL_GROUP_BY: group by column, not COALESCE(...).
+        // ONLY_FULL_GROUP_BY: group by column; map null → placed in PHP.
         $statusRows = $orders()
-            ->selectRaw("COALESCE(m.ecom_status, 'placed') as st, COUNT(*) as n, COALESCE(SUM(o.total), 0) as amount")
+            ->selectRaw('m.ecom_status as st, COUNT(*) as n, COALESCE(SUM(o.total), 0) as amount')
             ->groupBy('m.ecom_status')
             ->get()
-            ->keyBy('st');
+            ->reduce(function (array $carry, object $row) {
+                $key = ($row->st !== null && $row->st !== '') ? (string) $row->st : 'placed';
+                if (! isset($carry[$key])) {
+                    $carry[$key] = (object) ['n' => 0, 'amount' => 0.0];
+                }
+                $carry[$key]->n += (int) $row->n;
+                $carry[$key]->amount += (float) $row->amount;
+
+                return $carry;
+            }, []);
         $statuses = collect(EcomOrderStatus::ALL)->map(fn ($label, $key) => [
             'key' => $key,
             'label' => $label,

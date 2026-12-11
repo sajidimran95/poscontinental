@@ -1245,11 +1245,11 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
                 </div>
                 <div class="desk-modal-body" style="padding:0; max-height:22rem; overflow:auto;">
                     @forelse ($parkedSalesList as $parked)
-                        <div style="display:flex; align-items:stretch; border-bottom:1px solid #e2e8f0;">
+                        <div class="so-parked-row">
                             <button
                                 type="button"
                                 wire:click="recallParkedSale({{ $parked['id'] }})"
-                                style="flex:1; text-align:left; border:0; background:#fff; padding:.85rem 1rem; cursor:pointer;"
+                                class="so-parked-main"
                             >
                                 <div style="font-weight:700;">
                                     {{ $parked['customer_label'] ?: 'Customer' }}
@@ -1262,11 +1262,11 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
                             <button
                                 type="button"
                                 wire:click="discardParkedSale({{ $parked['id'] }})"
-                                wire:confirm="Discard this parked sale?"
-                                class="desk-modal-close"
-                                style="width:2.75rem; position:static;"
-                                aria-label="Discard"
-                            >×</button>
+                                wire:confirm="Remove this parked sale?"
+                                class="so-parked-remove"
+                                title="Remove parked sale"
+                                aria-label="Remove parked sale"
+                            >&times;</button>
                         </div>
                     @empty
                         <p style="padding:1rem; color:#64748b; margin:0;">No parked sales.</p>

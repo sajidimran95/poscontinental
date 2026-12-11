@@ -9,6 +9,8 @@ use App\Http\Controllers\Api\Rep\CustomerController;
 use App\Http\Controllers\Api\Rep\HandshakeController;
 use App\Http\Controllers\Api\Rep\SalesOrderController;
 use App\Http\Controllers\Api\SaleV1\AuthController as SaleV1AuthController;
+use App\Http\Controllers\Api\SaleV1\ChatController as SaleV1ChatController;
+use App\Http\Controllers\Api\SaleV1\NotificationController as SaleV1NotificationController;
 use App\Http\Controllers\Api\SaleV1\PortalController as SaleV1PortalController;
 use App\Http\Middleware\EnsureSalesRepApi;
 use App\Support\ApiResponse;
@@ -68,9 +70,11 @@ Route::prefix('v1')->group(function () {
             Route::post('/orders', [SaleV1PortalController::class, 'storeOrder']);
             Route::get('/orders/{id}', [SaleV1PortalController::class, 'showOrder'])->whereNumber('id');
             Route::get('/orders/{id}/edit', [SaleV1PortalController::class, 'showOrder'])->whereNumber('id');
-            Route::put('/orders/{id}', fn () => ApiResponse::error('Order edit coming soon on this POS.', 501))->whereNumber('id');
-            Route::delete('/orders/{id}', fn () => ApiResponse::error('Order delete coming soon on this POS.', 501))->whereNumber('id');
-            Route::get('/orders/{id}/invoice', fn () => ApiResponse::error('Invoice download coming soon on this POS.', 501))->whereNumber('id');
+            // Edit after submission (New + not invoiced), delete, invoice PDF, edit history
+            Route::put('/orders/{id}', [SaleV1PortalController::class, 'updateOrder'])->whereNumber('id');
+            Route::delete('/orders/{id}', [SaleV1PortalController::class, 'destroyOrder'])->whereNumber('id');
+            Route::get('/orders/{id}/invoice', [SaleV1PortalController::class, 'invoicePdf'])->whereNumber('id');
+            Route::get('/orders/{id}/revisions', [SaleV1PortalController::class, 'orderRevisions'])->whereNumber('id');
 
             Route::get('/saved-orders', [SaleV1PortalController::class, 'savedOrders']);
             Route::delete('/saved-orders/{id}', [SaleV1PortalController::class, 'destroySavedOrder']);
@@ -119,6 +123,21 @@ Route::prefix('v1')->group(function () {
             Route::get('/transfers/products', [SaleV1PortalController::class, 'products']);
             Route::post('/transfers', fn () => ApiResponse::error('Transfers not enabled.', 403));
             Route::get('/transfers/{id}', fn () => ApiResponse::error('Not found.', 404))->whereNumber('id');
+
+            // Team Chat (same channels / DMs as web Team Chat)
+            Route::get('/chat', [SaleV1ChatController::class, 'index']);
+            Route::get('/chat/unread', [SaleV1ChatController::class, 'unread']);
+            Route::post('/chat/dm', [SaleV1ChatController::class, 'dm']);
+            Route::post('/chat/groups', [SaleV1ChatController::class, 'createGroup']);
+            Route::get('/chat/{id}/messages', [SaleV1ChatController::class, 'messages'])->whereNumber('id');
+            Route::post('/chat/{id}/messages', [SaleV1ChatController::class, 'send'])->whereNumber('id');
+            Route::post('/chat/{id}/read', [SaleV1ChatController::class, 'read'])->whereNumber('id');
+
+            // Push + in-app notifications (sound)
+            Route::post('/device-token', [SaleV1NotificationController::class, 'registerToken']);
+            Route::delete('/device-token', [SaleV1NotificationController::class, 'removeToken']);
+            Route::get('/notifications', [SaleV1NotificationController::class, 'index']);
+            Route::post('/notifications/read', [SaleV1NotificationController::class, 'markRead']);
         });
     });
 });

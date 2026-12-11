@@ -1246,7 +1246,7 @@ class PortalController extends Controller
     {
         /** @var User $user */
         $user = $request->user();
-        $order = SalesOrder::query()->with(['customer', 'lines', 'salesRep'])->findOrFail($id);
+        $order = SalesOrder::query()->with(['customer', 'lines', 'salesRep', 'invoice'])->findOrFail($id);
         SalesRepScope::assertOrderAccess($user, $order);
 
         return ApiResponse::success($this->orderDetail($order));
@@ -1308,9 +1308,176 @@ class PortalController extends Controller
 
     public function storeOrder(Request $request, CreateSalesOrderFromRep $creator): JsonResponse
     {
+        // Large orders (hundreds of lines) need more than PHP's default 30 s.
+        @set_time_limit(150);
         /** @var User $user */
         $user = $request->user();
+        // Idempotency: the app sends the same client_ref on every retry of one
+        // submission (slow network / timeout), so a retry returns the order that
+        // was already created instead of making a duplicate.
+        $ref = substr(preg_replace('/[^A-Za-z0-9\-_]/', '', (string) $request->input('client_ref', '')), 0, 80);
+        $refKey = $ref !== '' ? 'sale-app-order-ref:'.$user->id.':'.$ref : null;
+        if ($refKey && ($existingId = Cache::get($refKey))) {
+            $existing = SalesOrder::query()->with(['customer', 'lines', 'salesRep', 'invoice'])->find($existingId);
+            if ($existing) {
+                return ApiResponse::success($this->orderDetail($existing), 'Sales order already created: '.$existing->order_number);
+            }
+        }
 
+        $create = function () use ($request, $user, $creator, $refKey) {
+            if ($refKey && ($existingId = Cache::get($refKey))) {
+                $existing = SalesOrder::query()->with(['customer', 'lines', 'salesRep', 'invoice'])->find($existingId);
+                if ($existing) {
+                    return ApiResponse::success($this->orderDetail($existing), 'Sales order already created: '.$existing->order_number);
+                }
+            }
+
+            [$payload, $customer] = $this->orderPayloadFromRequest($request, $user);
+            $order = $creator->handle($user, $customer, $payload);
+            if ($refKey) {
+                Cache::put($refKey, (int) $order->id, now()->addDays(2));
+            }
+            $this->forgetSavedDraftFor($user, $request);
+
+            return ApiResponse::created($this->orderDetail($order), 'Sales order created: '.$order->order_number);
+        };
+
+        if (! $refKey) {
+            return $create();
+        }
+
+        try {
+            // Two copies of the same submission arriving together → only one creates.
+            return Cache::lock($refKey.':lock', 180)->block(90, $create);
+        } catch (\Illuminate\Contracts\Cache\LockTimeoutException) {
+            return ApiResponse::error('This order is still being saved. Please wait a moment and check your orders.', 409);
+        } catch (\BadMethodCallException) {
+            // Cache store without lock support.
+            return $create();
+        }
+    }
+
+    /**
+     * Edit a submitted order (add / remove items, change qty, line messages) and resubmit.
+     * Same rules as the web portal: only "New" orders that are not invoiced. The order is
+     * rebuilt in place (same id / number — never a duplicate) and allocation is re-synced.
+     */
+    public function updateOrder(Request $request, int $id, CreateSalesOrderFromRep $creator): JsonResponse
+    {
+        // Large orders (hundreds of lines) need more than PHP's default 30 s.
+        @set_time_limit(150);
+        /** @var User $user */
+        $user = $request->user();
+        $order = SalesOrder::query()->with('invoice')->findOrFail($id);
+        SalesRepScope::assertOrderAccess($user, $order);
+
+        if ($order->invoice || (string) $order->status !== 'New') {
+            return ApiResponse::error(
+                'Order '.$order->order_number.' is '.($order->invoice ? 'already invoiced' : strtolower((string) $order->status)).' and can no longer be edited.',
+                409
+            );
+        }
+
+        [$payload, $customer] = $this->orderPayloadFromRequest($request, $user);
+        $payload['revision_source'] = 'sales_app';
+
+        // Keep the existing route / terms / ship via when the app does not send them.
+        foreach (['ship_via_id', 'payment_term_id', 'route_id'] as $key) {
+            if (! array_key_exists($key, $payload) || $payload[$key] === null) {
+                $payload[$key] = $order->{$key};
+            }
+        }
+        if (empty($payload['ship_date']) && $order->ship_date) {
+            $payload['ship_date'] = $order->ship_date->toDateString();
+        }
+
+        $updated = $creator->rebuild($user, $order, $customer, $payload);
+
+        return ApiResponse::success($this->orderDetail($updated), 'Sales order updated: '.$updated->order_number);
+    }
+
+    public function destroyOrder(Request $request, int $id): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        $order = SalesOrder::query()->with('invoice')->findOrFail($id);
+        SalesRepScope::assertOrderAccess($user, $order);
+
+        if ($order->invoice || (string) $order->status !== 'New') {
+            return ApiResponse::error('Only new orders that are not invoiced can be deleted.', 409);
+        }
+
+        $no = $order->order_number;
+        DB::transaction(function () use ($order) {
+            $itemIds = $order->lines()->pluck('item_id')->filter()->map(fn ($v) => (int) $v)->all();
+            $order->lines()->delete();
+            $order->delete();
+            app(\App\Services\InventoryService::class)->syncAllocatedQty($itemIds);
+        });
+
+        return ApiResponse::success(null, 'Order '.$no.' deleted.');
+    }
+
+    /**
+     * Invoice PDF (Letter, same layout as the web portal download).
+     * Invoiced orders print the real invoice; open orders print invoice-style.
+     */
+    public function invoicePdf(Request $request, int $id, \App\Services\DocumentPdfService $pdfs)
+    {
+        /** @var User $user */
+        $user = $request->user();
+        $order = SalesOrder::query()->with('invoice')->findOrFail($id);
+        SalesRepScope::assertOrderAccess($user, $order);
+
+        $pdf = $order->invoice
+            ? $pdfs->invoicePdf($order->invoice, $user)
+            : $pdfs->salesOrderInvoiceStylePdf($order, $user);
+        $name = ($order->invoice?->invoice_number ?: $order->order_number).'.pdf';
+
+        return response($pdf->output(), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'inline; filename="'.$name.'"',
+        ]);
+    }
+
+    /** Edit history of one order (newest first). */
+    public function orderRevisions(Request $request, int $id): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+        $order = SalesOrder::query()->findOrFail($id);
+        SalesRepScope::assertOrderAccess($user, $order);
+
+        if (! \Illuminate\Support\Facades\Schema::hasTable('sales_order_revisions')) {
+            return ApiResponse::success(['revisions' => []]);
+        }
+
+        $rows = \App\Models\SalesOrderRevision::query()
+            ->with('user:id,name')
+            ->where('sales_order_id', $order->id)
+            ->orderByDesc('id')
+            ->limit(50)
+            ->get()
+            ->map(fn ($r) => [
+                'id' => $r->id,
+                'user' => $r->user?->name,
+                'source' => $r->source,
+                'old_total' => (float) $r->old_total,
+                'new_total' => (float) $r->new_total,
+                'changes' => $r->changes ?: [],
+                'created_at' => optional($r->created_at)?->toIso8601String(),
+            ])->values();
+
+        return ApiResponse::success(['revisions' => $rows]);
+    }
+
+    /**
+     * Shared by create + edit: maps the JapsPOS app body (`products`) onto Continental SO fields.
+     *
+     * @return array{0: array<string, mixed>, 1: Customer}
+     */
+    protected function orderPayloadFromRequest(Request $request, User $user): array
+    {
         // JapsPOS app sends `products` (not `lines`). Also accept cart/lines.
         $payload = FieldMap::normalizeRequest($request->all());
         if (! isset($payload['customer_id']) && isset($payload['contact_id'])) {
@@ -1364,7 +1531,8 @@ class PortalController extends Controller
                     'qty_ordered' => $row['quantity'] ?? $row['qty_ordered'] ?? 0,
                     'price' => $row['unit_price'] ?? $row['price'] ?? null,
                     'uom' => $row['unit_name'] ?? $row['uom'] ?? null,
-                    'line_message' => $row['note'] ?? $row['line_message'] ?? null,
+                    'line_message' => $row['line_message'] ?? $row['note'] ?? null,
+                    'instructions' => $row['instructions'] ?? null,
                 ];
             }
         }
@@ -1433,15 +1601,30 @@ class PortalController extends Controller
             'location_id' => 'nullable|integer',
             'lines' => 'required|array|min:1',
             'lines.*.item_code' => 'required|string|max:64',
-            'lines.*.qty_ordered' => 'required|numeric|min:0.0001',
+            // Negative qty = returned item (adds back to inventory when invoiced, same as web).
+            'lines.*.qty_ordered' => 'required|numeric|not_in:0',
             'lines.*.price' => 'nullable|numeric|min:0',
             'lines.*.uom' => 'nullable|string|max:16',
             'lines.*.line_message' => 'nullable|string|max:255',
+            'lines.*.instructions' => 'nullable|string|max:255',
         ]);
 
-        $order = $creator->handle($user, $customer, array_merge($payload, $data));
+        return [array_merge($payload, $data), $customer];
 
-        return ApiResponse::created($this->orderDetail($order), 'Sales order created: '.$order->order_number);
+    }
+
+    /** The app sends `saved_id` when a saved cart is submitted; drop it from saved orders. */
+    protected function forgetSavedDraftFor(User $user, Request $request): void
+    {
+        $savedId = (string) $request->input('saved_id', '');
+        if ($savedId === '') {
+            return;
+        }
+        try {
+            $rows = array_values(array_filter($this->getSavedOrders($user), fn ($r) => (string) ($r['id'] ?? '') !== $savedId));
+            $this->putSavedOrders($user, $rows);
+        } catch (\Throwable) {
+        }
     }
 
     public function savedOrders(Request $request): JsonResponse
@@ -2233,7 +2416,9 @@ class PortalController extends Controller
             stripos($status, 'cancel') !== false, stripos($status, 'void') !== false => 'sale',
             default => 'sale',
         };
-        $canEdit = in_array($status, ['New', 'Open', ''], true) || $saleStatus === 'sale' && stripos($status, 'invoice') === false;
+        $hasInvoice = $o->relationLoaded('invoice') ? (bool) $o->invoice : false;
+        // Same rule as web edit + CreateSalesOrderFromRep::rebuild(): only New, not invoiced.
+        $canEdit = $status === 'New' && ! $hasInvoice;
         $o->loadMissing('paymentTerm');
         $isCash = $o->paymentTerm
             && ((int) $o->paymentTerm->days_due === 0 || in_array(strtoupper((string) $o->paymentTerm->code), ['COD', 'CASH'], true));
@@ -2310,6 +2495,8 @@ class PortalController extends Controller
                 'price' => (float) $line->price,
                 'line_total' => (float) $line->line_total,
                 'line_message' => $line->line_message,
+                'instructions' => $line->instructions,
+                'is_return' => (float) $line->qty_ordered < 0,
             ])->values()
             : ($mapped['lines'] ?? []);
         $row['subtotal'] = (float) $o->subtotal;

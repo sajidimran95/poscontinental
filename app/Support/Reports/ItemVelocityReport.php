@@ -1,0 +1,238 @@
+<?php
+
+namespace App\Support\Reports;
+
+use App\Models\Item;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Item Velocity Report — how fast each item sells over a date window.
+ *
+ * Per item: orders, customers, qty sold, sales $, avg/day, avg/week, avg/month,
+ * on hand, days of supply, last sold, rank and an ABC velocity class
+ * (A = Fast ≈ top 80% of volume, B = Medium next 15%, C = Slow last 5%, N = No Sale).
+ */
+class ItemVelocityReport
+{
+    public const CLASS_LABELS = [
+        'A' => 'Fast',
+        'B' => 'Medium',
+        'C' => 'Slow',
+        'N' => 'No Sale',
+    ];
+
+    /**
+     * @param  array{
+     *     dateFrom: string, dateTo: string,
+     *     customerId?: int|null, categoryId?: int|null, manufacturer?: string|null,
+     *     basis?: string, sort?: string, includeNoSales?: bool, velocityClass?: string
+     * }  $criteria
+     * @return array{rows: Collection<int, array<string, mixed>>, summary: array<string, mixed>, days: int}
+     */
+    public static function build(int $companyId, array $criteria): array
+    {
+        $from = (string) $criteria['dateFrom'];
+        $to = (string) $criteria['dateTo'];
+        $customerId = ! empty($criteria['customerId']) ? (int) $criteria['customerId'] : null;
+        $categoryId = ! empty($criteria['categoryId']) ? (int) $criteria['categoryId'] : null;
+        $manufacturer = trim((string) ($criteria['manufacturer'] ?? ''));
+        $basis = ($criteria['basis'] ?? 'qty') === 'sales' ? 'sales' : 'qty';
+        $sort = (string) ($criteria['sort'] ?? 'rank');
+        $includeNoSales = (bool) ($criteria['includeNoSales'] ?? false);
+        $classFilter = (string) ($criteria['velocityClass'] ?? '');
+
+        $days = max(1, (int) Carbon::parse($from)->diffInDays(Carbon::parse($to)) + 1);
+        $itemFiltered = $categoryId !== null || $manufacturer !== '';
+
+        // ---- 1) Aggregate sales lines (DB side, works on MySQL + SQLite) ----
+        $base = DB::table('sales_order_lines as sol')
+            ->join('sales_orders as so', 'so.id', '=', 'sol.sales_order_id')
+            ->where('so.company_id', $companyId)
+            ->whereDate('so.order_date', '>=', $from)
+            ->whereDate('so.order_date', '<=', $to)
+            ->whereRaw("UPPER(COALESCE(so.status, '')) NOT IN ('VOID', 'VOIDED', 'CANCELLED', 'CANCELED')")
+            ->when($customerId, fn ($q) => $q->where('so.customer_id', $customerId));
+
+        if ($itemFiltered) {
+            $base->join('items as it', 'it.id', '=', 'sol.item_id')
+                ->when($categoryId, fn ($q) => $q->where('it.category_id', $categoryId))
+                ->when($manufacturer !== '', fn ($q) => $q->where('it.manufacturer', $manufacturer));
+        }
+
+        $aggSelect = [
+            DB::raw('MAX(sol.item_code) as item_code'),
+            DB::raw('MAX(sol.description) as line_description'),
+            DB::raw('MAX(sol.uom) as line_uom'),
+            DB::raw('SUM(sol.qty_ordered) as qty'),
+            DB::raw('SUM(sol.qty_shipped) as qty_shipped'),
+            DB::raw('SUM(sol.line_total) as sales'),
+            DB::raw('COUNT(DISTINCT so.id) as orders'),
+            DB::raw('COUNT(DISTINCT so.customer_id) as customers'),
+            DB::raw('MIN(so.order_date) as first_sold'),
+            DB::raw('MAX(so.order_date) as last_sold'),
+        ];
+
+        $byItem = (clone $base)
+            ->whereNotNull('sol.item_id')
+            ->groupBy('sol.item_id')
+            ->get(array_merge(['sol.item_id'], $aggSelect));
+
+        // Lines without an item link (free-typed codes) — only when no item filter applies.
+        $byCode = collect();
+        if (! $itemFiltered) {
+            $byCode = (clone $base)
+                ->whereNull('sol.item_id')
+                ->whereNotNull('sol.item_code')
+                ->where('sol.item_code', '!=', '')
+                ->groupBy('sol.item_code')
+                ->get($aggSelect);
+        }
+
+        // ---- 2) Item master data ----
+        $itemIds = $byItem->pluck('item_id')->map(fn ($v) => (int) $v)->all();
+
+        $itemQuery = Item::query()
+            ->with(['category:id,name'])
+            ->where('company_id', $companyId);
+
+        if ($includeNoSales) {
+            $itemQuery->where(function ($q) use ($itemIds) {
+                $q->where('is_inactive', false);
+                if ($itemIds !== []) {
+                    $q->orWhereIn('id', $itemIds);
+                }
+            })
+                ->when($categoryId, fn ($q) => $q->where('category_id', $categoryId))
+                ->when($manufacturer !== '', fn ($q) => $q->where('manufacturer', $manufacturer));
+        } else {
+            $itemQuery->whereIn('id', $itemIds === [] ? [0] : $itemIds);
+        }
+
+        $items = $itemQuery->get([
+            'id', 'item_code', 'description', 'manufacturer', 'category_id',
+            'quantity_in_stock', 'allocated_qty', 'on_order_qty', 'reorder_point',
+        ])->keyBy('id');
+
+        // ---- 3) Shape rows ----
+        $rows = collect();
+        $agg = $byItem->keyBy(fn ($r) => (int) $r->item_id);
+
+        foreach ($items as $id => $item) {
+            $a = $agg->get((int) $id);
+            $rows->push(self::row($a, $item, $days));
+        }
+        foreach ($byCode as $a) {
+            $rows->push(self::row($a, null, $days));
+        }
+
+        // ---- 4) Rank + ABC class ----
+        $metric = $basis === 'sales' ? 'sales' : 'qty';
+        $rows = $rows->sortByDesc(fn ($r) => $r[$metric])->values();
+        $grandMetric = (float) $rows->sum(fn ($r) => max(0, $r[$metric]));
+        $running = 0.0;
+        $rank = 0;
+        $rows = $rows->map(function ($r) use (&$running, &$rank, $grandMetric, $metric) {
+            $value = (float) $r[$metric];
+            if ($value <= 0 || $r['qty'] <= 0) {
+                $r['rank'] = null;
+                $r['class'] = 'N';
+                $r['share'] = 0.0;
+
+                return $r;
+            }
+            $rank++;
+            $prevShare = $grandMetric > 0 ? $running / $grandMetric : 0;
+            $running += $value;
+            $r['rank'] = $rank;
+            $r['share'] = $grandMetric > 0 ? $value / $grandMetric : 0.0;
+            $r['class'] = $prevShare < 0.80 ? 'A' : ($prevShare < 0.95 ? 'B' : 'C');
+
+            return $r;
+        });
+
+        // Class breakdown is computed before the class filter so every bucket stays visible.
+        $byClass = [];
+        foreach (array_keys(self::CLASS_LABELS) as $cls) {
+            $set = $rows->where('class', $cls);
+            $byClass[$cls] = [
+                'label' => self::CLASS_LABELS[$cls],
+                'items' => $set->count(),
+                'qty' => (float) $set->sum('qty'),
+                'sales' => (float) $set->sum('sales'),
+            ];
+        }
+
+        if (isset(self::CLASS_LABELS[$classFilter])) {
+            $rows = $rows->filter(fn ($r) => $r['class'] === $classFilter)->values();
+        }
+
+        // ---- 5) Sort ----
+        $rows = match ($sort) {
+            'qty' => $rows->sortByDesc('qty'),
+            'sales' => $rows->sortByDesc('sales'),
+            'orders' => $rows->sortByDesc('orders'),
+            'supply' => $rows->sortBy(fn ($r) => $r['days_supply'] ?? PHP_INT_MAX),
+            'code' => $rows->sortBy(fn ($r) => mb_strtoupper((string) $r['item_code'])),
+            default => $rows->sortBy(fn ($r) => $r['rank'] ?? PHP_INT_MAX),
+        };
+        $rows = $rows->values();
+
+        // ---- 6) Summary ----
+        $totalQty = (float) $rows->sum('qty');
+        $totalSales = (float) $rows->sum('sales');
+        return [
+            'rows' => $rows,
+            'days' => $days,
+            'summary' => [
+                'items' => $rows->count(),
+                'sold_items' => $rows->where('qty', '>', 0)->count(),
+                'qty' => $totalQty,
+                'sales' => $totalSales,
+                'orders' => (int) (clone $base)->distinct()->count('so.id'),
+                'avg_day' => $totalQty / $days,
+                'low_supply' => $rows->filter(fn ($r) => $r['days_supply'] !== null && $r['days_supply'] < 14)->count(),
+                'by_class' => $byClass,
+                'basis' => $basis,
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected static function row(?object $a, ?Item $item, int $days): array
+    {
+        $qty = (float) ($a->qty ?? 0);
+        $avgDay = $qty / $days;
+        $onHand = $item ? (float) $item->quantity_in_stock : null;
+        $daysSupply = ($onHand !== null && $avgDay > 0) ? max(0, $onHand) / $avgDay : null;
+
+        return [
+            'item_id' => $item?->id,
+            'item_code' => (string) ($item?->item_code ?: ($a->item_code ?? '')),
+            'description' => (string) ($item?->description ?: ($a->line_description ?? '')),
+            'category' => (string) ($item?->category?->name ?? ''),
+            'manufacturer' => (string) ($item?->manufacturer ?? ''),
+            'uom' => (string) ($a->line_uom ?? ''),
+            'orders' => (int) ($a->orders ?? 0),
+            'customers' => (int) ($a->customers ?? 0),
+            'qty' => $qty,
+            'qty_shipped' => (float) ($a->qty_shipped ?? 0),
+            'sales' => (float) ($a->sales ?? 0),
+            'avg_price' => $qty > 0 ? (float) ($a->sales ?? 0) / $qty : 0.0,
+            'avg_day' => $avgDay,
+            'avg_week' => $avgDay * 7,
+            'avg_month' => $avgDay * 30,
+            'on_hand' => $onHand,
+            'on_order' => $item ? (float) $item->on_order_qty : null,
+            'days_supply' => $daysSupply,
+            'first_sold' => ! empty($a->first_sold) ? Carbon::parse($a->first_sold) : null,
+            'last_sold' => ! empty($a->last_sold) ? Carbon::parse($a->last_sold) : null,
+            'rank' => null,
+            'class' => 'N',
+            'share' => 0.0,
+        ];
+    }
+}

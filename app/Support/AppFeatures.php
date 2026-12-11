@@ -211,6 +211,7 @@ class AppFeatures
                     'reports.sales-by-totals',
                     'reports.sales-by-stick-count',
                     'reports.sales-by-manufacturer',
+                    'reports.item-velocity',
                 ],
             ],
             'reports.purchases' => [
@@ -551,6 +552,7 @@ class AppFeatures
                 ['label' => 'Sales Report By Totals', 'feature' => 'reports.sales'],
                 ['label' => 'Sales Report By Stick Count', 'feature' => 'reports.sales'],
                 ['label' => 'Sales Report By Manufacturer', 'feature' => 'reports.sales'],
+                ['label' => 'Item Velocity Report', 'feature' => 'reports.sales'],
                 ['label' => 'Purchases Report by Stick Count', 'feature' => 'reports.purchases'],
                 ['label' => 'Purchases Report by Item', 'feature' => 'reports.purchases'],
                 ['label' => 'Price List', 'feature' => 'reports.price_list'],

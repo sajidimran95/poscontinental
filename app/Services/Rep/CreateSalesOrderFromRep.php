@@ -6,7 +6,9 @@ use App\Models\Customer;
 use App\Models\Item;
 use App\Models\SalesOrder;
 use App\Models\User;
+use App\Models\SalesOrderRevision;
 use App\Services\InventoryService;
+use App\Services\InvoiceReturnService;
 use App\Support\ItemPricing;
 use App\Support\StockPolicy;
 use Illuminate\Support\Facades\DB;
@@ -48,7 +50,7 @@ class CreateSalesOrderFromRep
             $this->attachLines($rep, $customer, $order, $payload['lines']);
             $this->syncAllocatedForOrder($order);
 
-            return $order->fresh(['lines', 'customer', 'salesRep']);
+            return $order->fresh(['lines', 'customer', 'salesRep', 'invoice']);
         });
     }
 
@@ -59,6 +61,12 @@ class CreateSalesOrderFromRep
         abort_unless($order->status === 'New' && ! $order->invoice()->exists(), 403, 'This order cannot be edited.');
 
         return DB::transaction(function () use ($rep, $customer, $order, $payload) {
+            // Lock the order so two saves (double tap / two devices) cannot rebuild it at once.
+            $order = SalesOrder::query()->lockForUpdate()->findOrFail($order->id);
+            abort_unless($order->status === 'New' && ! $order->invoice()->exists(), 403, 'This order cannot be edited.');
+
+            $oldTotal = (float) $order->total;
+            $oldLines = $this->snapshotLines($order);
             $previousItemIds = $order->lines()->pluck('item_id')->filter()->map(fn ($id) => (int) $id)->all();
 
             $order->lines()->delete();
@@ -73,6 +81,7 @@ class CreateSalesOrderFromRep
 
             $this->attachLines($rep, $customer, $order, $payload['lines']);
             $this->syncAllocatedForOrder($order, $previousItemIds);
+            $this->recordRevision($rep, $order, $oldTotal, $oldLines, $payload['revision_source'] ?? 'sales_web');
 
             return $order->fresh(['lines', 'customer', 'salesRep', 'invoice']);
         });
@@ -157,14 +166,20 @@ class CreateSalesOrderFromRep
         $neededByItem = [];
         $resolved = [];
 
+        // One query for all lines (large app orders did one query per line and
+        // could time out, which made reps resubmit).
+        $codes = array_values(array_unique(array_map(fn ($l) => (string) $l['item_code'], $lines)));
+        $itemsByCode = Item::query()
+            ->with(['prices', 'taxSchedule'])
+            ->where('company_id', $rep->company_id)
+            ->whereIn('item_code', $codes)
+            ->where('is_inactive', false)
+            ->where('can_sell', true)
+            ->get()
+            ->keyBy(fn (Item $it) => (string) $it->item_code);
+
         foreach (array_values($lines) as $i => $line) {
-            $item = Item::query()
-                ->with(['prices', 'taxSchedule'])
-                ->where('company_id', $rep->company_id)
-                ->where('item_code', $line['item_code'])
-                ->where('is_inactive', false)
-                ->where('can_sell', true)
-                ->first();
+            $item = $itemsByCode->get((string) $line['item_code']);
 
             if (! $item) {
                 throw ValidationException::withMessages([
@@ -173,9 +188,11 @@ class CreateSalesOrderFromRep
             }
 
             $qty = (float) $line['qty_ordered'];
-            if ($qty <= 0) {
+            // Negative qty = customer return line (same as the desk "RETURN ITEM" lines):
+            // it lowers allocation now and puts stock back when the order is invoiced.
+            if (abs($qty) < 0.0001) {
                 throw ValidationException::withMessages([
-                    'lines' => ['Quantity must be greater than zero for '.$item->item_code.'.'],
+                    'lines' => ['Quantity cannot be zero for '.$item->item_code.'.'],
                 ]);
             }
 
@@ -220,7 +237,10 @@ class CreateSalesOrderFromRep
                 'qty_ordered' => $qty,
                 'price' => $price,
                 'discount' => 0,
-                'line_message' => $line['line_message'] ?? null,
+                'line_message' => filled($line['line_message'] ?? null)
+                    ? mb_substr((string) $line['line_message'], 0, 255)
+                    : ($qty < 0 ? InvoiceReturnService::RETURN_NOTE : null),
+                'instructions' => filled($line['instructions'] ?? null) ? mb_substr((string) $line['instructions'], 0, 255) : null,
                 'line_total' => $lineTotal,
                 'line_no' => $row['i'] + 1,
             ]);
@@ -231,6 +251,72 @@ class CreateSalesOrderFromRep
             'subtotal' => $subtotal,
             'tax' => $tax,
             'total' => $subtotal + $tax,
+        ]);
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function snapshotLines(SalesOrder $order): array
+    {
+        return $order->lines()->orderBy('line_no')->get()->map(fn ($l) => [
+            'item_id' => (int) $l->item_id,
+            'item_code' => (string) $l->item_code,
+            'description' => (string) $l->description,
+            'qty' => (float) $l->qty_ordered,
+            'price' => (float) $l->price,
+            'line_message' => $l->line_message,
+            'instructions' => $l->instructions,
+        ])->values()->all();
+    }
+
+    /**
+     * Keep an edit history row (old vs new lines + per-item qty changes).
+     * Skipped silently when the revisions table is not migrated yet.
+     *
+     * @param  list<array<string, mixed>>  $oldLines
+     */
+    private function recordRevision(User $rep, SalesOrder $order, float $oldTotal, array $oldLines, string $source): void
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasTable('sales_order_revisions')) {
+            return;
+        }
+
+        $order->unsetRelation('lines');
+        $newLines = $this->snapshotLines($order);
+        $sum = function (array $rows): array {
+            $out = [];
+            foreach ($rows as $r) {
+                $out[$r['item_code']] = ($out[$r['item_code']] ?? 0) + (float) $r['qty'];
+            }
+
+            return $out;
+        };
+        $old = $sum($oldLines);
+        $new = $sum($newLines);
+        $changes = [];
+        foreach (array_unique(array_merge(array_keys($old), array_keys($new))) as $code) {
+            $from = round((float) ($old[$code] ?? 0), 4);
+            $to = round((float) ($new[$code] ?? 0), 4);
+            if (abs($from - $to) < 0.0001) {
+                continue;
+            }
+            $changes[] = [
+                'item_code' => (string) $code,
+                'from' => $from,
+                'to' => $to,
+                'action' => $from == 0.0 ? 'added' : ($to == 0.0 ? 'removed' : 'qty_changed'),
+            ];
+        }
+
+        SalesOrderRevision::query()->create([
+            'company_id' => (int) $order->company_id,
+            'sales_order_id' => (int) $order->id,
+            'user_id' => (int) $rep->id,
+            'source' => $source,
+            'old_total' => $oldTotal,
+            'new_total' => (float) $order->fresh()->total,
+            'old_lines' => $oldLines,
+            'new_lines' => $newLines,
+            'changes' => $changes,
         ]);
     }
 }

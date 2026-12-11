@@ -19,6 +19,12 @@ return [
         'key' => env('OPENAI_API_KEY'),
     ],
 
+    // Sales App push notifications (Firebase Cloud Messaging HTTP v1).
+    // FCM_CREDENTIALS = path to the Firebase service-account JSON (absolute or relative to project root).
+    'fcm' => [
+        'credentials' => env('FCM_CREDENTIALS'),
+    ],
+
     'postmark' => [
         'key' => env('POSTMARK_API_KEY'),
     ],

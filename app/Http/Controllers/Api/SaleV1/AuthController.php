@@ -141,6 +141,9 @@ class AuthController extends Controller
                 'expense_add' => false,
                 'stock_transfer_create' => false,
                 'attendance' => false,
+                // Sales app menus / order-line editors follow these flags.
+                'team_chat' => $user->isSalesRep() || $user->canAccessFeature('team.chat', 'view'),
+                'order_line_message' => true,
             ],
         ];
     }

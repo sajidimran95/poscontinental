@@ -294,6 +294,7 @@ Route::middleware(['auth', 'feature'])->group(function () {
     Volt::route('reports/sales-by-totals', 'pages.reports.sales-by-totals')->name('reports.sales-by-totals');
     Volt::route('reports/sales-by-stick-count', 'pages.reports.sales-by-stick-count')->name('reports.sales-by-stick-count');
     Volt::route('reports/sales-by-manufacturer', 'pages.reports.sales-by-manufacturer')->name('reports.sales-by-manufacturer');
+    Volt::route('reports/item-velocity', 'pages.reports.item-velocity')->name('reports.item-velocity');
     Volt::route('reports/purchases-by-stick-count', 'pages.reports.purchases-by-stick-count')->name('reports.purchases-by-stick-count');
     Volt::route('reports/purchases-by-item', 'pages.reports.purchases-by-item')->name('reports.purchases-by-item');
     Route::redirect('reports/sales', '/reports/sales-by-customer')->name('reports.sales');

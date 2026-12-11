@@ -93,6 +93,10 @@
                     </div>
                 @endif
 
+                @if (! empty($rcExtraView))
+                    @include($rcExtraView)
+                @endif
+
                 <div class="sbr-criteria-actions">
                     <button type="button" class="sbr-btn-ok" wire:click.prevent="applyCriteria">OK</button>
                     <button type="button" wire:click.prevent="cancelCriteria">Cancel</button>

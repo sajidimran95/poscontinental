@@ -16,7 +16,8 @@ new #[Layout('layouts.app'), Title('Item Velocity Report')] class extends Compon
 
     public string $customerId = '';
 
-    public string $categoryId = '';
+    /** @var array<int, string> multiple categories (empty = all) */
+    public array $categoryIds = [];
 
     public string $manufacturer = '';
 
@@ -44,7 +45,8 @@ new #[Layout('layouts.app'), Title('Item Velocity Report')] class extends Compon
     {
         $this->resetErrorBag();
         $this->resolveDateWindow();
-        foreach (['customerId', 'categoryId'] as $prop) {
+        $this->categoryIds = array_values(array_filter(array_map('strval', (array) $this->categoryIds), fn ($v) => ctype_digit($v)));
+        foreach (['customerId'] as $prop) {
             if ($this->{$prop} !== '' && ! ctype_digit((string) $this->{$prop})) {
                 $this->{$prop} = '';
             }
@@ -81,7 +83,7 @@ new #[Layout('layouts.app'), Title('Item Velocity Report')] class extends Compon
             'dateFrom' => $this->dateFrom,
             'dateTo' => $this->dateTo,
             'customerId' => $this->customerId !== '' ? (int) $this->customerId : null,
-            'categoryId' => $this->categoryId !== '' ? (int) $this->categoryId : null,
+            'categoryIds' => array_map('intval', $this->categoryIds),
             'manufacturer' => $this->manufacturer,
             'basis' => $this->basis,
             'sort' => $this->sortBy,
@@ -98,8 +100,11 @@ new #[Layout('layouts.app'), Title('Item Velocity Report')] class extends Compon
             $c = Customer::query()->where('company_id', $companyId)->find((int) $this->customerId);
             $parts[] = 'Customer: '.($c ? trim($c->customer_id.' '.$c->company_name) : '#'.$this->customerId);
         }
-        if ($this->categoryId !== '') {
-            $parts[] = 'Category: '.(Category::query()->where('company_id', $companyId)->find((int) $this->categoryId)?->name ?? '#'.$this->categoryId);
+        if ($this->categoryIds !== []) {
+            $names = Category::query()->where('company_id', $companyId)
+                ->whereIn('id', array_map('intval', $this->categoryIds))
+                ->orderBy('name')->pluck('name')->all();
+            $parts[] = (count($names) > 1 ? 'Categories: ' : 'Category: ').implode(', ', $names);
         }
         if (trim($this->manufacturer) !== '') {
             $parts[] = 'Manufacturer: '.$this->manufacturer;
@@ -150,9 +155,14 @@ new #[Layout('layouts.app'), Title('Item Velocity Report')] class extends Compon
     {
         $companyId = (int) auth()->user()->company_id;
 
+        // Walk-in (WALKIN) is not a real account — keep it out of the customer filter.
         $customers = Customer::query()
             ->where('company_id', $companyId)
             ->where('is_inactive', false)
+            ->where(function ($q) {
+                $q->whereNull('customer_id')
+                    ->orWhereRaw('UPPER(customer_id) <> ?', [Customer::WALK_IN_CODE]);
+            })
             ->orderBy('company_name')
             ->get(['id', 'customer_id', 'company_name']);
 
@@ -256,6 +266,10 @@ new #[Layout('layouts.app'), Title('Item Velocity Report')] class extends Compon
         .ivr-presets button { font-size: 11px; padding: 0.1rem 0.45rem; border: 1px solid #94a3b8; background: #f8fafc; border-radius: 3px; cursor: pointer; }
         .ivr-presets button:hover { background: #e2e8f0; }
         .ivr-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem 0.75rem; }
+        .ivr-cat-list { max-height: 11rem; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 3px; padding: 0.25rem 0.4rem; background: #fff; columns: 2; column-gap: 1rem; }
+        .ivr-cat-item { display: flex; align-items: center; gap: 0.35rem; font-size: 12.5px; padding: 0.12rem 0; break-inside: avoid; cursor: pointer; }
+        .ivr-mini-btn { font-size: 11px; padding: 0.1rem 0.45rem; border: 1px solid #94a3b8; background: #f8fafc; border-radius: 3px; cursor: pointer; }
+        .ivr-mini-btn:hover { background: #e2e8f0; }
         .ivr-check { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.55rem; font-size: 12.5px; }
         @media print {
             .ivr-kpi { background: #fff !important; }
@@ -439,7 +453,7 @@ new #[Layout('layouts.app'), Title('Item Velocity Report')] class extends Compon
     @include('livewire.pages.reports.partials.report-criteria', [
         'rcTitle' => 'Item Velocity — Report Criteria',
         'rcShowCustomer' => true,
-        'rcShowCategory' => true,
+        'rcShowCategory' => false,
         'rcShowManufacturer' => true,
         'rcExtraView' => 'livewire.pages.reports.partials.velocity-criteria-extra',
     ])

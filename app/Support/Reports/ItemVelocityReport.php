@@ -26,7 +26,7 @@ class ItemVelocityReport
     /**
      * @param  array{
      *     dateFrom: string, dateTo: string,
-     *     customerId?: int|null, categoryId?: int|null, manufacturer?: string|null,
+     *     customerId?: int|null, categoryIds?: array<int>, manufacturer?: string|null,
      *     basis?: string, sort?: string, includeNoSales?: bool, velocityClass?: string
      * }  $criteria
      * @return array{rows: Collection<int, array<string, mixed>>, summary: array<string, mixed>, days: int}
@@ -36,7 +36,7 @@ class ItemVelocityReport
         $from = (string) $criteria['dateFrom'];
         $to = (string) $criteria['dateTo'];
         $customerId = ! empty($criteria['customerId']) ? (int) $criteria['customerId'] : null;
-        $categoryId = ! empty($criteria['categoryId']) ? (int) $criteria['categoryId'] : null;
+        $categoryIds = array_values(array_unique(array_filter(array_map('intval', (array) ($criteria['categoryIds'] ?? ($criteria['categoryId'] ?? []))))));
         $manufacturer = trim((string) ($criteria['manufacturer'] ?? ''));
         $basis = ($criteria['basis'] ?? 'qty') === 'sales' ? 'sales' : 'qty';
         $sort = (string) ($criteria['sort'] ?? 'rank');
@@ -44,7 +44,7 @@ class ItemVelocityReport
         $classFilter = (string) ($criteria['velocityClass'] ?? '');
 
         $days = max(1, (int) Carbon::parse($from)->diffInDays(Carbon::parse($to)) + 1);
-        $itemFiltered = $categoryId !== null || $manufacturer !== '';
+        $itemFiltered = $categoryIds !== [] || $manufacturer !== '';
 
         // ---- 1) Aggregate sales lines (DB side, works on MySQL + SQLite) ----
         $base = DB::table('sales_order_lines as sol')
@@ -57,7 +57,7 @@ class ItemVelocityReport
 
         if ($itemFiltered) {
             $base->join('items as it', 'it.id', '=', 'sol.item_id')
-                ->when($categoryId, fn ($q) => $q->where('it.category_id', $categoryId))
+                ->when($categoryIds !== [], fn ($q) => $q->whereIn('it.category_id', $categoryIds))
                 ->when($manufacturer !== '', fn ($q) => $q->where('it.manufacturer', $manufacturer));
         }
 
@@ -104,7 +104,7 @@ class ItemVelocityReport
                     $q->orWhereIn('id', $itemIds);
                 }
             })
-                ->when($categoryId, fn ($q) => $q->where('category_id', $categoryId))
+                ->when($categoryIds !== [], fn ($q) => $q->whereIn('category_id', $categoryIds))
                 ->when($manufacturer !== '', fn ($q) => $q->where('manufacturer', $manufacturer));
         } else {
             $itemQuery->whereIn('id', $itemIds === [] ? [0] : $itemIds);

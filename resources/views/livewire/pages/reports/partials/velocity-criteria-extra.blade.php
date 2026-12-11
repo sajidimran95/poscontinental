@@ -1,4 +1,31 @@
 {{-- Extra criteria for the Item Velocity Report (included by report-criteria via $rcExtraView) --}}
+{{-- Multiple categories (none ticked = all categories) --}}
+<div class="sbr-criteria-extra" x-data="{ q: '' }">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem">
+        <span class="sbr-field-label">Categories
+            <span style="font-weight:400; color:#64748b">
+                ({{ count($categoryIds) ? count($categoryIds).' selected' : 'All' }})
+            </span>
+        </span>
+        <span style="display:flex; gap:0.3rem">
+            <button type="button" class="ivr-mini-btn"
+                wire:click="$set('categoryIds', {{ json_encode(($categories ?? collect())->pluck('id')->map(fn ($v) => (string) $v)->values()) }})">Select all</button>
+            <button type="button" class="ivr-mini-btn" wire:click="$set('categoryIds', [])">Clear</button>
+        </span>
+    </div>
+    <input type="search" x-model="q" placeholder="Search categories…" class="sbr-select" style="margin:0.3rem 0" />
+    <div class="ivr-cat-list">
+        @forelse (($categories ?? collect()) as $cat)
+            <label class="ivr-cat-item" x-show="q === '' || @js(mb_strtolower($cat->name)).includes(q.toLowerCase())">
+                <input type="checkbox" value="{{ $cat->id }}" wire:model="categoryIds" />
+                <span>{{ $cat->name }}</span>
+            </label>
+        @empty
+            <div style="color:#64748b; font-size:12px">No categories.</div>
+        @endforelse
+    </div>
+</div>
+
 <div class="sbr-criteria-extra">
     <span class="sbr-field-label">Quick range</span>
     <div class="ivr-presets" style="margin-left:0">

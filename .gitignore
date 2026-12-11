@@ -22,6 +22,8 @@
 /storage/pail
 /storage/framework/lsp-*.php
 /vendor
+/python_data_processing
+
 _ide_helper.php
 Homestead.json
 Homestead.yaml

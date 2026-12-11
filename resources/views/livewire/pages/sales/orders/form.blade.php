@@ -2565,11 +2565,12 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
         return strtoupper((string) $code) === Customer::WALK_IN_CODE;
     }
 
-    protected function blockWalkInTobacco(Item $item): void
+    protected function blockWalkInTobacco(Item $item, ?string $reason = null): void
     {
         $code = trim((string) ($item->item_code ?? ''));
         $message = 'Tobacco and cigarette items cannot be sold to WALKIN customers.'
-            .($code !== '' ? ' Item: '.$code : '');
+            .($code !== '' ? ' Item: '.$code : '')
+            .($reason ? ' (blocked because: '.$reason.')' : '');
         $this->walkInTobaccoBlockMessage = $message;
         $this->showWalkInTobaccoBlockModal = true;
         $this->scanModeActive = false;
@@ -5079,8 +5080,9 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
     {
         if ($this->isWalkInOrder()) {
             $item->loadMissing(['category', 'subcategory']);
-            if (TobaccoItem::isTobacco($item)) {
-                $this->blockWalkInTobacco($item);
+            $reason = TobaccoItem::walkInRestrictionReason($item);
+            if ($reason !== null) {
+                $this->blockWalkInTobacco($item, $reason);
 
                 return false;
             }

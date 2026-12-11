@@ -44,6 +44,68 @@ class TobaccoItem
         return self::inferredKind($item) !== null;
     }
 
+    /**
+     * Walk-in sales block: strict check, separate from isTobacco() (which the MSA /
+     * state reports use and is deliberately loose).
+     *
+     * Returns why the item is restricted, or null when it may be sold to WALKIN.
+     * Only real tobacco/nicotine signals count:
+     *  - item flagged for MSA or state tobacco reporting
+     *  - an explicit tobacco product type on the item
+     *  - a category / subcategory whose NAME is a tobacco word (whole words only)
+     * Generic words such as "Electronics", "Disposable", "Tube", "Pipe" and smoking
+     * accessories (lighters, papers, ashtrays, grinders…) no longer trigger the block.
+     */
+    public static function walkInRestrictionReason(?Item $item): ?string
+    {
+        if (! $item) {
+            return null;
+        }
+
+        if ($item->msa_reporting) {
+            return 'item is flagged for MSA reporting';
+        }
+        if ($item->state_reporting) {
+            return 'item is flagged for state tobacco reporting';
+        }
+
+        $type = strtolower(trim((string) ($item->tobacco_product_type ?? '')));
+        if ($type !== '' && in_array($type, self::WALK_IN_TOBACCO_TYPES, true)) {
+            return 'tobacco type "'.$item->tobacco_product_type.'"';
+        }
+
+        foreach (['category' => $item->category?->name, 'subcategory' => $item->subcategory?->name] as $label => $name) {
+            $name = strtolower(trim((string) $name));
+            if ($name === '') {
+                continue;
+            }
+            if (preg_match(self::WALK_IN_ACCESSORY_PATTERN, $name)) {
+                continue;
+            }
+            if (preg_match(self::WALK_IN_TOBACCO_PATTERN, $name)) {
+                return $label.' "'.($label === 'category' ? $item->category->name : $item->subcategory->name).'"';
+            }
+        }
+
+        return null;
+    }
+
+    public static function isWalkInRestricted(?Item $item): bool
+    {
+        return self::walkInRestrictionReason($item) !== null;
+    }
+
+    /** @var list<string> */
+    private const WALK_IN_TOBACCO_TYPES = [
+        'cigarettes', 'cigarette', 'cig', 'otp', 'ryo', 'pc1', 'premium_cigar',
+        'cigar', 'cigars', 'cigarillo', 'pipe', 'snuff', 'chew', 'smokeless',
+        'vape', 'ecig', 'e-cig', 'nicotine',
+    ];
+
+    private const WALK_IN_TOBACCO_PATTERN = '/\b(tobacco|cigarettes?|cigars?|cigarillos?|snuff|snus|smokeless|nicotine|nic[\s-]?pouch(es)?|vapes?|vaping|e-?cigs?|e-?cigarettes?|hookah|shisha|roll[\s-]your[\s-]own|ryo)\b/';
+
+    private const WALK_IN_ACCESSORY_PATTERN = '/\b(lighters?|papers?|ashtrays?|grinders?|cleaners?|accessor(y|ies)|holders?|filters?|tips)\b/';
+
     public static function reportsMsa(?Item $item): bool
     {
         return (bool) ($item?->msa_reporting);

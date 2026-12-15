@@ -87,7 +87,7 @@ class TobaccoProductSalesFileService
 
         $purCount = 0;
         $totalQty = 0;
-        $totalAmountCents = 0;
+        $totalReturns = 0;
         $sidCount = 0;
         $usedSid = [];
 
@@ -96,37 +96,35 @@ class TobaccoProductSalesFileService
             [$custNo, $shipNo, $extNo] = $this->uniqueSidKeys($bucket['customer'], $sidCount, $usedSid);
             $lines[] = $this->sid($custNo, $shipNo, $extNo, $bucket['customer'], $company);
 
-            // One PUR per customer + product code. Returns (negative qty) net against sales
-            // in the period before rounding, so totals match real sales and MSA never sees
-            // duplicate keys (items sharing a UPC are merged). Date = last sale date.
+            // One PUR per customer + product code + date (MSA rejects duplicate keys).
+            // Same as the working Nashville exporter: sales go in 001/002, returns are NOT
+            // netted into sales but written as a negative unsaleable return (005).
             $grouped = [];
             foreach ($bucket['lines'] as $sale) {
                 /** @var Item $item */
                 $item = $sale['item'];
-                $key = $itemIndex[(int) $item->id] ?? $this->itemCode14($item);
+                $code14 = $itemIndex[(int) $item->id] ?? $this->itemCode14($item);
+                $key = $code14.'|'.$sale['date'];
                 if (! isset($grouped[$key])) {
-                    $grouped[$key] = ['item' => $item, 'date' => $sale['date'], 'qty' => 0.0, 'amount' => 0.0];
+                    $grouped[$key] = ['code' => $code14, 'date' => $sale['date'], 'qty' => 0.0, 'amount' => 0.0, 'returns' => 0.0];
                 }
-                if ($sale['qty'] > 0 && $sale['date'] > $grouped[$key]['date']) {
-                    $grouped[$key]['date'] = $sale['date'];
+                if ($sale['qty'] < 0) {
+                    $grouped[$key]['returns'] += abs((float) $sale['qty']);
+                } else {
+                    $grouped[$key]['qty'] += (float) $sale['qty'];
+                    $grouped[$key]['amount'] += (float) $sale['amount'];
                 }
-                $grouped[$key]['qty'] += (float) $sale['qty'];
-                $grouped[$key]['amount'] += (float) $sale['amount'];
             }
             ksort($grouped);
 
             foreach ($grouped as $sale) {
-                $item = $sale['item'];
-                $code14 = $itemIndex[(int) $item->id] ?? $this->itemCode14($item);
                 $qtyInt = max(0, (int) round($sale['qty']));
                 $cents = max(0, (int) round($sale['amount'] * 100));
-                if ($qtyInt === 0 && $cents === 0) {
-                    continue;
-                }
-                $lines[] = $this->pur($custNo, $shipNo, $extNo, $code14, $sale['date'], $qtyInt, $cents);
+                $retInt = max(0, (int) round($sale['returns']));
+                $lines[] = $this->pur($custNo, $shipNo, $extNo, $sale['code'], $sale['date'], $qtyInt, $cents, $retInt);
                 $purCount++;
                 $totalQty += $qtyInt;
-                $totalAmountCents += $cents;
+                $totalReturns += $retInt;
             }
         }
 
@@ -137,7 +135,7 @@ class TobaccoProductSalesFileService
             $sidCount,
             $purCount,
             $totalQty,
-            $totalAmountCents,
+            $totalReturns,
             $totalOnHand
         );
 
@@ -283,7 +281,8 @@ class TobaccoProductSalesFileService
                 if ($qty == 0.0) {
                     continue;
                 }
-                $amount = max(0, $qty * (float) $line->price - (float) ($line->discount ?? 0));
+                // Signed amount so customer returns (negative qty) reduce MSA totals.
+                $amount = $qty * (float) $line->price - (float) ($line->discount ?? 0);
                 if (! isset($map[$id])) {
                     $map[$id] = ['item' => $item, 'qty' => 0.0, 'amount' => 0.0];
                 }
@@ -294,7 +293,10 @@ class TobaccoProductSalesFileService
 
         ksort($map);
 
-        return collect($map)->sortBy(fn ($row) => $this->itemCode14($row['item']))->values()
+        // Keep every item with activity (sale or return): each PUR must have a matching BID.
+        return collect($map)
+            ->sortBy(fn ($row) => $this->itemCode14($row['item']))
+            ->values()
             ->mapWithKeys(function ($row) {
                 return [(int) $row['item']->id => $row];
             });
@@ -359,8 +361,13 @@ class TobaccoProductSalesFileService
         $shipped = (float) ($line->qty_shipped ?? 0);
         $ordered = (float) ($line->qty_ordered ?? 0);
 
-        // Prefer shipped when present; otherwise ordered (many invoiced orders leave shipped = 0).
-        return $shipped > 0 ? $shipped : $ordered;
+        // Prefer shipped when it has magnitude (sale or return); otherwise ordered.
+        // Return lines are negative qty_ordered — must not be forced to 0 here.
+        if (abs($shipped) > 0.00001) {
+            return $shipped;
+        }
+
+        return $ordered;
     }
 
     protected function invoiceLines(Invoice $invoice): Collection
@@ -423,15 +430,9 @@ class TobaccoProductSalesFileService
         $sticks = (int) ($item->tobacco_stick_count ?: 0);
         $kind = TobaccoItem::kind($item);
 
+        // Cigarettes are sold and reported by the carton (200 sticks), as in Nashville's MSA file.
         if ($kind === 'cigarettes') {
-            if (in_array($pack, [10, 20, 25, 200], true)) {
-                return $pack;
-            }
-            if ($sticks >= 10) {
-                return $sticks;
-            }
-
-            return 20;
+            return 200;
         }
 
         if ($sticks > 0) {
@@ -640,7 +641,7 @@ class TobaccoProductSalesFileService
         return $this->fields([
             ['HID', 3],
             [$license, 8, '0', STR_PAD_LEFT],
-            ['TOB TW', 6],
+            ['TOB  W', 6],
             [$periodYmd, 8],
             [$this->upperAscii($loc['name']), self::NAME_LEN],
             [$this->upperAscii($loc['address']), self::ADDR_LEN],
@@ -693,7 +694,7 @@ class TobaccoProductSalesFileService
             ['0', 6, '0', STR_PAD_LEFT],
             ['', 41],
             [$state, 2],
-            ['0', 32, '0', STR_PAD_LEFT],
+            ['', 32],
             ['', 6],
             ['003', 3],
             [$this->num($onHand, 11), 11, '0', STR_PAD_LEFT],
@@ -921,7 +922,8 @@ class TobaccoProductSalesFileService
         string $productKey,
         string $saleDateYmd,
         int $qty,
-        int $cents
+        int $cents,
+        int $returns = 0
     ): string {
         return $this->fields([
             ['PUR', 3],
@@ -939,7 +941,7 @@ class TobaccoProductSalesFileService
             ['004', 3],
             ['0', 11, '0', STR_PAD_LEFT],
             ['005', 3],
-            ['0', 11, '0', STR_PAD_LEFT],
+            [$returns > 0 ? '-'.$this->num($returns, 10) : $this->num(0, 11), 11],
         ], self::PUR_LEN);
     }
 
@@ -953,7 +955,7 @@ class TobaccoProductSalesFileService
         int $sidCount,
         int $purCount,
         int $totalQty,
-        int $totalAmountCents,
+        int $totalReturns,
         int $totalOnHand
     ): string {
         return $this->fields([
@@ -966,8 +968,7 @@ class TobaccoProductSalesFileService
             ['', 40],
             ['001', 3],
             [$this->num($totalQty, 15), 15, '0', STR_PAD_LEFT],
-            ['002', 3],
-            [$this->num($totalAmountCents, 15), 15, '0', STR_PAD_LEFT],
+            ['', 18], // dollars blank, as in the approved Nashville file
             ['003', 3],
             [$this->num($totalOnHand, 15), 15, '0', STR_PAD_LEFT],
             ['006', 3],
@@ -975,7 +976,7 @@ class TobaccoProductSalesFileService
             ['004', 3],
             ['0', 15, '0', STR_PAD_LEFT],
             ['005', 3],
-            ['0', 15, '0', STR_PAD_LEFT],
+            [$totalReturns > 0 ? '-'.$this->num($totalReturns, 14) : $this->num(0, 15), 15],
         ], self::TOT_LEN);
     }
 

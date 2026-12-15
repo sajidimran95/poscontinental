@@ -277,6 +277,107 @@ class TobaccoProductSalesFileServiceTest extends TestCase
         $this->assertNull(collect(preg_split("/\r\n|\n/", $file))->first(fn ($line) => str_starts_with($line, 'PUR')));
     }
 
+    public function test_returns_are_netted_out_of_msa_sales_qty(): void
+    {
+        $item = new Item([
+            'item_code' => '2149',
+            'primary_upc' => '073100011054',
+            'description' => 'SKOAL LC SPEARMINT 5CT',
+            'tobacco_product_type' => 'otp',
+            'msa_reporting' => true,
+        ]);
+        $item->id = 77;
+        $item->setRelation('category', new Category(['name' => 'Tobacco']));
+
+        $saleLine = new SalesOrderLine(['qty_ordered' => 4, 'qty_shipped' => 4, 'price' => 20, 'discount' => 0]);
+        $saleLine->setRelation('item', $item);
+        $saleOrder = new SalesOrder(['status' => 'Invoiced']);
+        $saleOrder->setRelation('lines', collect([$saleLine]));
+        $saleInv = new Invoice(['invoice_date' => '2026-11-12', 'status' => 'PAID']);
+        $customer = new Customer([
+            'customer_id' => '609',
+            'company_name' => 'TEST STORE',
+            'address' => '1 MAIN',
+            'city' => 'DETROIT',
+            'state' => 'MI',
+            'zip_code' => '48201',
+        ]);
+        $customer->id = 609;
+        $saleInv->setRelation('customer', $customer);
+        $saleInv->setRelation('salesOrder', $saleOrder);
+
+        $retLine = new SalesOrderLine(['qty_ordered' => -4, 'qty_shipped' => -4, 'price' => 20, 'discount' => 0]);
+        $retLine->setRelation('item', $item);
+        $retOrder = new SalesOrder(['status' => 'Invoiced']);
+        $retOrder->setRelation('lines', collect([$retLine]));
+        $retInv = new Invoice(['invoice_date' => '2026-11-19', 'status' => 'PAID']);
+        $retInv->setRelation('customer', $customer);
+        $retInv->setRelation('salesOrder', $retOrder);
+
+        $file = app(TobaccoProductSalesFileService::class)->build(
+            $this->company(['msa_distributor_id' => '17000299']),
+            '2026-11-01',
+            '2026-12-12',
+            collect([$saleInv, $retInv]),
+            'all'
+        );
+
+        $purs = collect(preg_split("/\r\n|\n/", $file))->filter(fn ($line) => str_starts_with($line, 'PUR'));
+        $this->assertTrue($purs->isEmpty(), 'Fully returned sale must not appear as MSA PUR sales qty');
+    }
+
+    public function test_partial_return_leaves_net_sales_qty_on_msa(): void
+    {
+        $item = new Item([
+            'item_code' => 'HAV1',
+            'primary_upc' => '715786622758',
+            'description' => 'HAVANA TEST 20CT',
+            'tobacco_product_type' => 'otp',
+            'msa_reporting' => true,
+        ]);
+        $item->id = 78;
+        $item->setRelation('category', new Category(['name' => 'Tobacco']));
+
+        $customer = new Customer([
+            'customer_id' => '501',
+            'company_name' => 'TEST STORE',
+            'address' => '1 MAIN',
+            'city' => 'DETROIT',
+            'state' => 'MI',
+            'zip_code' => '48201',
+        ]);
+        $customer->id = 501;
+
+        $saleLine = new SalesOrderLine(['qty_ordered' => 3, 'qty_shipped' => 3, 'price' => 28, 'discount' => 0]);
+        $saleLine->setRelation('item', $item);
+        $saleOrder = new SalesOrder(['status' => 'Invoiced']);
+        $saleOrder->setRelation('lines', collect([$saleLine]));
+        $saleInv = new Invoice(['invoice_date' => '2026-11-12', 'status' => 'PAID']);
+        $saleInv->setRelation('customer', $customer);
+        $saleInv->setRelation('salesOrder', $saleOrder);
+
+        $retLine = new SalesOrderLine(['qty_ordered' => -1, 'qty_shipped' => -1, 'price' => 28, 'discount' => 0]);
+        $retLine->setRelation('item', $item);
+        $retOrder = new SalesOrder(['status' => 'Invoiced']);
+        $retOrder->setRelation('lines', collect([$retLine]));
+        $retInv = new Invoice(['invoice_date' => '2026-11-19', 'status' => 'PAID']);
+        $retInv->setRelation('customer', $customer);
+        $retInv->setRelation('salesOrder', $retOrder);
+
+        $file = app(TobaccoProductSalesFileService::class)->build(
+            $this->company(['msa_distributor_id' => '17000299']),
+            '2026-11-01',
+            '2026-12-12',
+            collect([$saleInv, $retInv]),
+            'all'
+        );
+
+        $pur = collect(preg_split("/\r\n|\n/", $file))->first(fn ($line) => str_starts_with($line, 'PUR'));
+        $this->assertNotNull($pur);
+        // 001 qty field: 3 sold - 1 return = 2
+        $this->assertSame('00000000002', substr($pur, 105, 11));
+    }
+
     public function test_void_invoice_is_excluded_from_tob_file(): void
     {
         $item = new Item([

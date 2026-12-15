@@ -137,6 +137,11 @@ class ItemVelocityReport
             $rows->push(self::row($a, null, $days));
         }
 
+        // Returns net against sales — qty <= 0 is not a sale (hide unless includeNoSales).
+        if (! $includeNoSales) {
+            $rows = $rows->filter(fn ($r) => (float) ($r['qty'] ?? 0) > 0)->values();
+        }
+
         // ---- 4) Rank + ABC class ----
         $metric = $basis === 'sales' ? 'sales' : 'qty';
         $rows = $rows->sortByDesc(fn ($r) => $r[$metric])->values();

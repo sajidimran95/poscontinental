@@ -97,8 +97,9 @@ class TobaccoProductSalesFileService
             $lines[] = $this->sid($custNo, $shipNo, $extNo, $bucket['customer'], $company);
 
             // One PUR per customer + product code + date (MSA rejects duplicate keys).
-            // Same as the working Nashville exporter: sales go in 001/002, returns are NOT
-            // netted into sales but written as a negative unsaleable return (005).
+            // Returns are not sales: net signed qty/amount per customer+product+date.
+            // Net <= 0 → no PUR (fully returned / return-only day does not count as a sale).
+            // Field 005 stays 0 — returns already removed from 001.
             $grouped = [];
             foreach ($bucket['lines'] as $sale) {
                 /** @var Item $item */
@@ -106,25 +107,55 @@ class TobaccoProductSalesFileService
                 $code14 = $itemIndex[(int) $item->id] ?? $this->itemCode14($item);
                 $key = $code14.'|'.$sale['date'];
                 if (! isset($grouped[$key])) {
-                    $grouped[$key] = ['code' => $code14, 'date' => $sale['date'], 'qty' => 0.0, 'amount' => 0.0, 'returns' => 0.0];
+                    $grouped[$key] = ['code' => $code14, 'date' => $sale['date'], 'qty' => 0.0, 'amount' => 0.0];
                 }
-                if ($sale['qty'] < 0) {
-                    $grouped[$key]['returns'] += abs((float) $sale['qty']);
-                } else {
-                    $grouped[$key]['qty'] += (float) $sale['qty'];
-                    $grouped[$key]['amount'] += (float) $sale['amount'];
+                $grouped[$key]['qty'] += (float) $sale['qty'];
+                $grouped[$key]['amount'] += (float) $sale['amount'];
+            }
+
+            // Apply later returns against earlier sales of the same product (FIFO),
+            // so a return on another day still cancels the sale — not reported as sold.
+            $byCode = [];
+            foreach ($grouped as $row) {
+                $byCode[$row['code']][] = $row;
+            }
+            $grouped = [];
+            foreach ($byCode as $code14 => $rows) {
+                usort($rows, fn ($a, $b) => strcmp($a['date'], $b['date']));
+                $returnPool = 0.0;
+                foreach ($rows as $row) {
+                    if ($row['qty'] < 0) {
+                        $returnPool += abs($row['qty']);
+                    }
+                }
+                foreach ($rows as $row) {
+                    if ($row['qty'] <= 0) {
+                        continue;
+                    }
+                    $take = min($row['qty'], $returnPool);
+                    $row['qty'] -= $take;
+                    $returnPool -= $take;
+                    if ($row['amount'] > 0 && ($row['qty'] + $take) > 0) {
+                        $row['amount'] *= $row['qty'] / ($row['qty'] + $take);
+                    } else {
+                        $row['amount'] = max(0.0, $row['amount']);
+                    }
+                    if ($row['qty'] > 0.00001) {
+                        $grouped[$code14.'|'.$row['date']] = $row;
+                    }
                 }
             }
             ksort($grouped);
 
             foreach ($grouped as $sale) {
-                $qtyInt = max(0, (int) round($sale['qty']));
+                $qtyInt = (int) round($sale['qty']);
+                if ($qtyInt <= 0) {
+                    continue;
+                }
                 $cents = max(0, (int) round($sale['amount'] * 100));
-                $retInt = max(0, (int) round($sale['returns']));
-                $lines[] = $this->pur($custNo, $shipNo, $extNo, $sale['code'], $sale['date'], $qtyInt, $cents, $retInt);
+                $lines[] = $this->pur($custNo, $shipNo, $extNo, $sale['code'], $sale['date'], $qtyInt, $cents, 0);
                 $purCount++;
                 $totalQty += $qtyInt;
-                $totalReturns += $retInt;
             }
         }
 

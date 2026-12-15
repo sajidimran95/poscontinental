@@ -598,10 +598,22 @@ function initDeskColResize() {
             if (saved.length === 0) {
                 table.style.tableLayout = '';
                 table.style.width = '';
+                if (table.classList.contains('so-item-browse-table')) {
+                    clearCellColumnStyles(table);
+                    table.querySelectorAll('colgroup col').forEach(function (col) {
+                        col.style.width = '';
+                        col.style.minWidth = '';
+                        col.style.maxWidth = '';
+                    });
+                }
                 return;
             }
+            const fillWidth = table.classList.contains('so-item-browse-table');
             table.style.tableLayout = 'fixed';
-            table.style.width = 'max-content';
+            table.style.width = fillWidth ? '100%' : 'max-content';
+            if (fillWidth) {
+                clearCellColumnStyles(table);
+            }
             saved.forEach(function (th) {
                 const index = Array.from(th.parentNode.children).indexOf(th);
                 setColumnWidth(table, index, map[th.getAttribute('data-col')]);
@@ -609,13 +621,39 @@ function initDeskColResize() {
         });
     };
 
+    function clearCellColumnStyles(table) {
+        table.querySelectorAll('thead th, tbody td').forEach(function (cell) {
+            cell.style.width = '';
+            cell.style.minWidth = '';
+            cell.style.maxWidth = '';
+        });
+    }
+
     function setColumnWidth(table, index, w) {
-        const px = w + 'px';
+        const px = Math.round(w) + 'px';
+        const browse = table.classList.contains('so-item-browse-table');
+        // Browse table: width only on <col> so thead/tbody stay locked together.
+        // Other desk tables keep th/td pinning (no colgroup / different layout).
+        if (browse) {
+            const col = table.querySelector('colgroup col:nth-child(' + (index + 1) + ')');
+            if (col) {
+                col.style.width = px;
+                col.style.minWidth = px;
+                col.style.maxWidth = px;
+            }
+            return;
+        }
         const th = table.querySelectorAll('thead th')[index];
         if (th) {
             th.style.width = px;
             th.style.minWidth = px;
             th.style.maxWidth = px;
+        }
+        const col = table.querySelector('colgroup col:nth-child(' + (index + 1) + ')');
+        if (col) {
+            col.style.width = px;
+            col.style.minWidth = px;
+            col.style.maxWidth = px;
         }
         table.querySelectorAll('tbody tr').forEach(function (tr) {
             const td = tr.cells[index];
@@ -625,6 +663,21 @@ function initDeskColResize() {
             td.style.width = px;
             td.style.minWidth = px;
             td.style.maxWidth = px;
+        });
+    }
+
+    /** Lock every column to its current pixel width so one resize does not get eaten by auto columns. */
+    function lockTableColumnWidths(table) {
+        const browse = table.classList.contains('so-item-browse-table');
+        table.style.tableLayout = 'fixed';
+        table.style.width = browse ? '100%' : 'max-content';
+        if (browse) {
+            clearCellColumnStyles(table);
+        }
+        const ths = table.querySelectorAll('thead th');
+        ths.forEach(function (th, index) {
+            const w = Math.max(MIN, Math.round(th.getBoundingClientRect().width));
+            setColumnWidth(table, index, w);
         });
     }
 
@@ -642,12 +695,14 @@ function initDeskColResize() {
         if (! th || ! table) {
             return;
         }
+        lockTableColumnWidths(table);
         drag = {
             th: th,
             table: table,
             handle: handle,
             startX: e.pageX,
             startW: th.getBoundingClientRect().width,
+            index: Array.from(th.parentNode.children).indexOf(th),
         };
         handle.classList.add('is-dragging');
         document.body.style.cursor = 'col-resize';
@@ -658,9 +713,9 @@ function initDeskColResize() {
         if (! drag) {
             return;
         }
+        e.preventDefault();
         const w = Math.min(MAX, Math.max(MIN, drag.startW + (e.pageX - drag.startX)));
-        const index = Array.from(drag.th.parentNode.children).indexOf(drag.th);
-        setColumnWidth(drag.table, index, w);
+        setColumnWidth(drag.table, drag.index, w);
     });
 
     document.addEventListener('mouseup', function () {
@@ -671,8 +726,18 @@ function initDeskColResize() {
         const w = Math.round(drag.th.getBoundingClientRect().width);
         if (col) {
             const map = loadMap(drag.table);
+            // Persist every locked column so Alias / Description keep their sizes after Livewire morph.
+            drag.table.querySelectorAll('thead th[data-col]').forEach(function (th) {
+                const key = th.getAttribute('data-col');
+                if (! key) {
+                    return;
+                }
+                map[key] = Math.round(th.getBoundingClientRect().width);
+            });
             map[col] = w;
             saveMap(drag.table, map);
+            drag.table.style.tableLayout = 'fixed';
+            drag.table.style.width = drag.table.classList.contains('so-item-browse-table') ? '100%' : 'max-content';
         }
         drag.handle.classList.remove('is-dragging');
         drag = null;

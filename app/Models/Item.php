@@ -256,15 +256,17 @@ class Item extends Model
     /**
      * Match scanned barcode / typed code to an item.
      *
-     * Never matches by database id. Short typed codes on sell (under 8 chars)
-     * match item_code only, so typing "12" cannot add a different SKU whose
-     * UPC / alias / supplier code happens to be "12".
+     * Never matches by database id.
      *
-     * Longer scans still match:
-     * - item_code
-     * - primary_upc / item_upcs.upc
-     * - item_prices.alias_code
+     * Match order:
+     * - item_code / primary_upc
+     * - item_upcs.upc (exact; short sell uses exact only)
+     * - item_prices.alias_code (exact; short sell uses exact only)
      * - item_suppliers.supplier_item_code (not used for sell)
+     *
+     * Short sell codes (&lt; 8 chars) still resolve exact UPC / alias so barcodes
+     * like "0952" add the right item; expanded key variants are skipped to
+     * limit accidental collisions.
      *
      * @param  'any'|'sell'|'order'  $mode
      */
@@ -330,16 +332,11 @@ class Item extends Model
             return $directMatch;
         }
 
-        // For short sell codes, only match item_code (already checked above)
-        if ($shortSell) {
-            return null;
-        }
-
         // OPTIMIZED: Check UPC table with indexed lookup — prefer exact scanned code
         $upcItemId = \DB::table('item_upcs')
             ->where('upc', $code)
             ->value('item_id');
-        if (! $upcItemId) {
+        if (! $upcItemId && ! $shortSell) {
             $upcItemId = \DB::table('item_upcs')
                 ->whereIn('upc', $keys)
                 ->value('item_id');
@@ -358,7 +355,7 @@ class Item extends Model
         $aliasItemId = \DB::table('item_prices')
             ->where('alias_code', $code)
             ->value('item_id');
-        if (! $aliasItemId) {
+        if (! $aliasItemId && ! $shortSell) {
             $aliasItemId = \DB::table('item_prices')
                 ->whereNotNull('alias_code')
                 ->where('alias_code', '!=', '')

@@ -170,6 +170,7 @@
                 min-height: 0 !important;
                 overflow: auto !important;
                 background: #fff;
+                scrollbar-gutter: stable;
             }
             .so-browse-side-tools {
                 display: flex;
@@ -237,27 +238,31 @@
                 stroke-width: 2.2;
             }
             .so-item-browse-table {
-                width: 100%;
-                table-layout: fixed;
+                width: 100% !important;
+                table-layout: fixed !important;
                 border-collapse: collapse;
                 font-size: 13px;
             }
             .so-item-browse-table col.col-check { width: 2.4rem; }
-            .so-item-browse-table col.col-code { width: 7.5rem; }
-            .so-item-browse-table col.col-alias { width: 9rem; }
+            .so-item-browse-table col.col-code { width: 7rem; }
+            .so-item-browse-table col.col-alias { width: 11rem; }
             .so-item-browse-table col.col-desc { width: auto; }
-            .so-item-browse-table col.col-uom { width: 3.6rem; }
-            .so-item-browse-table col.col-price { width: 5.2rem; }
-            .so-item-browse-table col.col-qty { width: 4.4rem; }
-            .so-item-browse-table col.col-avail { width: 6.5rem; }
-            .so-item-browse-table col.col-stock { width: 6.2rem; }
+            .so-item-browse-table col.col-uom { width: 3.75rem; }
+            .so-item-browse-table col.col-price { width: 5.5rem; }
+            .so-item-browse-table col.col-qty { width: 4.75rem; }
+            .so-item-browse-table col.col-avail { width: 5rem; }
+            .so-item-browse-table col.col-stock { width: 5rem; }
+            .so-item-browse-table thead th,
+            .so-item-browse-table tbody td {
+                box-sizing: border-box;
+            }
             .so-item-browse-table thead th {
                 position: sticky !important;
                 top: 0 !important;
                 z-index: 2 !important;
                 background: #e8eef6 !important;
                 border-bottom: 1px solid #c5cad3 !important;
-                padding: .42rem .45rem !important;
+                padding: .42rem .55rem !important;
                 font-size: 12px !important;
                 font-weight: 700 !important;
                 color: #1e293b !important;
@@ -265,10 +270,23 @@
                 white-space: nowrap !important;
                 overflow: visible !important;
             }
+            .so-item-browse-table .desk-col-resizer {
+                position: absolute;
+                top: 0;
+                right: -3px;
+                width: 10px;
+                height: 100%;
+                z-index: 6;
+                cursor: col-resize;
+            }
+            .so-item-browse-table .desk-col-resizer:hover,
+            .so-item-browse-table .desk-col-resizer.is-dragging {
+                background: rgba(37, 99, 235, 0.4);
+            }
             .so-item-browse-table thead th .so-browse-sort-btn {
                 display: inline-flex !important;
                 align-items: center !important;
-                gap: .28rem !important;
+                gap: .25rem !important;
                 width: 100% !important;
                 margin: 0 !important;
                 padding: 0 !important;
@@ -281,6 +299,9 @@
                 cursor: pointer !important;
                 text-align: inherit !important;
                 white-space: nowrap !important;
+            }
+            .so-item-browse-table thead th.is-num {
+                text-align: right !important;
             }
             .so-item-browse-table thead th.is-num .so-browse-sort-btn {
                 justify-content: flex-end !important;
@@ -301,8 +322,10 @@
             .so-item-browse-table thead th.is-sorted .so-browse-sort-ico {
                 color: #0f766e !important;
             }
-            .so-item-browse-table thead th.is-num,
-            .so-item-browse-table td.is-num { text-align: right; font-variant-numeric: tabular-nums; }
+            .so-item-browse-table td.is-num {
+                text-align: right !important;
+                font-variant-numeric: tabular-nums;
+            }
             .so-item-browse-table td {
                 padding: .42rem .55rem;
                 border-bottom: 1px solid #e2e8f0;
@@ -314,14 +337,6 @@
             }
             .so-item-browse-table {
                 min-width: 58rem;
-            }
-            .so-item-browse-table thead th {
-                overflow: hidden !important;
-                text-overflow: ellipsis !important;
-            }
-            .so-item-browse-table thead th.col-avail-head .so-browse-sort-btn span:first-child,
-            .so-item-browse-table thead th.col-stock-head .so-browse-sort-btn span:first-child {
-                overflow: visible;
             }
             .so-item-browse-table td.col-desc-cell {
                 white-space: nowrap;
@@ -338,9 +353,8 @@
             }
             .so-browse-qty-input {
                 width: 100%;
-                max-width: 4.1rem;
+                box-sizing: border-box;
                 height: 1.7rem;
-                margin-left: auto;
                 display: block;
                 text-align: right;
                 font-variant-numeric: tabular-nums;
@@ -857,7 +871,7 @@
                             }
                         "
                     >
-                        <table class="so-item-browse-table" data-excel-grid>
+                        <table class="so-item-browse-table desk-table-resizable" data-col-resize="so-item-browse-v4" data-excel-grid>
                             <colgroup>
                                 <col class="col-check" />
                                 <col class="col-code" />
@@ -886,7 +900,7 @@
                                 @endphp
                                 <tr>
                                     @php $browseRowIds = collect($browseRows)->map(fn ($r) => (int) $r['id'])->filter()->values()->all(); @endphp
-                                    <th scope="col" class="is-check" style="text-align:center !important">
+                                    <th scope="col" class="is-check" data-col="_check" style="text-align:center !important">
                                         <input
                                             type="checkbox"
                                             class="so-browse-check-all"
@@ -897,38 +911,51 @@
                                             title="Check / uncheck all items"
                                             aria-label="Check all items"
                                         />
+                                        <span class="desk-col-resizer" title="Drag to resize" aria-hidden="true"></span>
                                     </th>
-                                    <th scope="col" @class(['is-sorted' => $bsField === 'item_code'])>
+                                    <th scope="col" data-col="item_code" @class(['is-sorted' => $bsField === 'item_code'])>
                                         <button type="button" class="so-browse-sort-btn" wire:click="sortBrowseBy('item_code')" title="Sort by Item Code">
                                             <span>Item Code</span><span class="so-browse-sort-ico">{!! $bsIco('item_code') !!}</span>
                                         </button>
+                                        <span class="desk-col-resizer" title="Drag to resize" aria-hidden="true"></span>
                                     </th>
-                                    <th scope="col" title="Alternate UPC / price alias codes">Alias</th>
-                                    <th scope="col" @class(['is-sorted' => $bsField === 'description'])>
+                                    <th scope="col" data-col="alias" title="Alternate UPC / price alias codes">
+                                        Alias
+                                        <span class="desk-col-resizer" title="Drag to resize" aria-hidden="true"></span>
+                                    </th>
+                                    <th scope="col" data-col="description" @class(['is-sorted' => $bsField === 'description'])>
                                         <button type="button" class="so-browse-sort-btn" wire:click="sortBrowseBy('description')" title="Sort by Item Description">
                                             <span>Description</span><span class="so-browse-sort-ico">{!! $bsIco('description') !!}</span>
                                         </button>
+                                        <span class="desk-col-resizer" title="Drag to resize" aria-hidden="true"></span>
                                     </th>
-                                    <th scope="col" @class(['is-sorted' => $bsField === 'unit_of_measure'])>
+                                    <th scope="col" data-col="uom" @class(['is-sorted' => $bsField === 'unit_of_measure'])>
                                         <button type="button" class="so-browse-sort-btn" wire:click="sortBrowseBy('unit_of_measure')" title="Sort by U of M">
                                             <span>UOM</span><span class="so-browse-sort-ico">{!! $bsIco('unit_of_measure') !!}</span>
                                         </button>
+                                        <span class="desk-col-resizer" title="Drag to resize" aria-hidden="true"></span>
                                     </th>
-                                    <th scope="col" @class(['is-num', 'is-sorted' => $bsField === 'list_price'])>
+                                    <th scope="col" data-col="price" @class(['is-num', 'is-sorted' => $bsField === 'list_price'])>
                                         <button type="button" class="so-browse-sort-btn" wire:click="sortBrowseBy('list_price')" title="Sort by Price">
-                                            <span>Price</span><span class="so-browse-sort-ico">{!! $bsIco('list_price') !!}</span>
+                                            <span>Price</span>
                                         </button>
+                                        <span class="desk-col-resizer" title="Drag to resize" aria-hidden="true"></span>
                                     </th>
-                                    <th scope="col" class="is-num" title="Quantity to add">Qty</th>
-                                    <th scope="col" class="col-avail-head" @class(['is-num', 'is-sorted' => $bsField === 'available'])>
+                                    <th scope="col" class="is-num" data-col="qty" title="Quantity to add">
+                                        Qty
+                                        <span class="desk-col-resizer" title="Drag to resize" aria-hidden="true"></span>
+                                    </th>
+                                    <th scope="col" data-col="avail" @class(['is-num', 'col-avail-head', 'is-sorted' => $bsField === 'available'])>
                                         <button type="button" class="so-browse-sort-btn" wire:click="sortBrowseBy('available')" title="Sort by Available Qty">
-                                            <span>Avail</span><span class="so-browse-sort-ico">{!! $bsIco('available') !!}</span>
+                                            <span>Avail</span>
                                         </button>
+                                        <span class="desk-col-resizer" title="Drag to resize" aria-hidden="true"></span>
                                     </th>
-                                    <th scope="col" class="col-stock-head" @class(['is-num', 'is-sorted' => $bsField === 'quantity_in_stock'])>
+                                    <th scope="col" data-col="stock" @class(['is-num', 'col-stock-head', 'is-sorted' => $bsField === 'quantity_in_stock'])>
                                         <button type="button" class="so-browse-sort-btn" wire:click="sortBrowseBy('quantity_in_stock')" title="Sort by Qty in Stock">
-                                            <span>Stock</span><span class="so-browse-sort-ico">{!! $bsIco('quantity_in_stock') !!}</span>
+                                            <span>Stock</span>
                                         </button>
+                                        <span class="desk-col-resizer" title="Drag to resize" aria-hidden="true"></span>
                                     </th>
                                 </tr>
                             </thead>
@@ -990,7 +1017,7 @@
                                     </tr>
                                 @empty
                                     <tr>
-                                        <td colspan="8" class="so-item-browse-empty">
+                                        <td colspan="9" class="so-item-browse-empty">
                                             <span wire:loading.remove wire:target="toggleBrowse,browseSearch,browseNewOnly,browseCategoryId,browseSubcategoryId,setBrowseCategory,setBrowseSubcategory,clearBrowseFilters">No items found to match selected criteria.</span>
                                             <span wire:loading wire:target="toggleBrowse,browseSearch,browseNewOnly,browseCategoryId,browseSubcategoryId,setBrowseCategory,setBrowseSubcategory,clearBrowseFilters">Loading items…</span>
                                         </td>
@@ -998,7 +1025,7 @@
                                 @endforelse
                                 @if ($browseHasMore && count($browseRows) > 0)
                                     <tr wire:key="browse-load-more">
-                                        <td colspan="8" class="so-item-browse-empty" style="padding:0.75rem !important;">
+                                        <td colspan="9" class="so-item-browse-empty" style="padding:0.75rem !important;">
                                             <button
                                                 type="button"
                                                 class="desk-btn desk-btn-sm"

@@ -113,8 +113,9 @@ class TobaccoProductSalesFileService
                 $grouped[$key]['amount'] += (float) $sale['amount'];
             }
 
-            // Apply later returns against earlier sales of the same product (FIFO),
-            // so a return on another day still cancels the sale — not reported as sold.
+            // Apply returns against that customer's sales of the same product (FIFO).
+            // Leftover returns (e.g. sale was before the report period) go to PUR field 005
+            // so they still reduce net sold — returns are never counted as sales.
             $byCode = [];
             foreach ($grouped as $row) {
                 $byCode[$row['code']][] = $row;
@@ -123,9 +124,11 @@ class TobaccoProductSalesFileService
             foreach ($byCode as $code14 => $rows) {
                 usort($rows, fn ($a, $b) => strcmp($a['date'], $b['date']));
                 $returnPool = 0.0;
+                $lastReturnDate = null;
                 foreach ($rows as $row) {
                     if ($row['qty'] < 0) {
                         $returnPool += abs($row['qty']);
+                        $lastReturnDate = $row['date'];
                     }
                 }
                 foreach ($rows as $row) {
@@ -140,22 +143,35 @@ class TobaccoProductSalesFileService
                     } else {
                         $row['amount'] = max(0.0, $row['amount']);
                     }
+                    $row['returns'] = 0.0;
                     if ($row['qty'] > 0.00001) {
                         $grouped[$code14.'|'.$row['date']] = $row;
                     }
+                }
+                if ($returnPool > 0.00001 && $lastReturnDate) {
+                    // Return with no in-period sale for this customer — still not a sale.
+                    $grouped[$code14.'|'.$lastReturnDate.'|ret'] = [
+                        'code' => $code14,
+                        'date' => $lastReturnDate,
+                        'qty' => 0.0,
+                        'amount' => 0.0,
+                        'returns' => $returnPool,
+                    ];
                 }
             }
             ksort($grouped);
 
             foreach ($grouped as $sale) {
-                $qtyInt = (int) round($sale['qty']);
-                if ($qtyInt <= 0) {
+                $qtyInt = max(0, (int) round($sale['qty']));
+                $retInt = max(0, (int) round($sale['returns'] ?? 0));
+                if ($qtyInt <= 0 && $retInt <= 0) {
                     continue;
                 }
                 $cents = max(0, (int) round($sale['amount'] * 100));
-                $lines[] = $this->pur($custNo, $shipNo, $extNo, $sale['code'], $sale['date'], $qtyInt, $cents, 0);
+                $lines[] = $this->pur($custNo, $shipNo, $extNo, $sale['code'], $sale['date'], $qtyInt, $cents, $retInt);
                 $purCount++;
                 $totalQty += $qtyInt;
+                $totalReturns += $retInt;
             }
         }
 

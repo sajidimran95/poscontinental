@@ -349,7 +349,11 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
             $base = SalesOrderLine::query()
                 ->select('sales_order_lines.*')
                 ->join('sales_orders', 'sales_orders.id', '=', 'sales_order_lines.sales_order_id')
+                ->join('invoices', 'invoices.sales_order_id', '=', 'sales_orders.id')
                 ->where('sales_orders.company_id', $companyId)
+                ->where('invoices.company_id', $companyId)
+                ->whereRaw("UPPER(COALESCE(sales_orders.status, '')) NOT IN ('VOID', 'VOIDED', 'CANCELLED', 'CANCELED')")
+                ->whereRaw("UPPER(COALESCE(invoices.status, '')) NOT IN ('VOID', 'VOIDED', 'CANCELLED', 'CANCELED')")
                 ->where(function ($q) use ($itemCode) {
                     $q->where('sales_order_lines.item_id', $this->itemId);
                     if (filled($itemCode)) {
@@ -361,10 +365,10 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
             $outsideRangeCount = (clone $base)->count();
 
             $rows = (clone $base)
-                ->when($this->dateFrom !== '', fn ($q) => $q->whereDate('sales_orders.order_date', '>=', $this->dateFrom))
-                ->when($this->dateTo !== '', fn ($q) => $q->whereDate('sales_orders.order_date', '<=', $this->dateTo))
-                ->with(['salesOrder.customer'])
-                ->orderByDesc('sales_orders.order_date')
+                ->when($this->dateFrom !== '', fn ($q) => $q->whereDate('invoices.invoice_date', '>=', $this->dateFrom))
+                ->when($this->dateTo !== '', fn ($q) => $q->whereDate('invoices.invoice_date', '<=', $this->dateTo))
+                ->with(['salesOrder.customer', 'salesOrder.invoice'])
+                ->orderByDesc('invoices.invoice_date')
                 ->limit(500)
                 ->get();
 
@@ -374,14 +378,20 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
             }
         }
 
-        $totalQty = $rows->sum(fn ($r) => (float) $r->qty_ordered);
+        $lineQty = function ($r) {
+            $shipped = (float) ($r->qty_shipped ?? 0);
+            $ordered = (float) ($r->qty_ordered ?? 0);
+
+            return abs($shipped) > 0.00001 ? $shipped : $ordered;
+        };
+        $totalQty = $rows->sum(fn ($r) => $lineQty($r));
         $totalSales = $rows->sum(fn ($r) => (float) $r->line_total);
         $orderCount = $rows->pluck('sales_order_id')->unique()->count();
 
         if ($this->dateFrom !== '' && $this->dateTo !== '') {
             $days = max(1, (int) \Illuminate\Support\Carbon::parse($this->dateFrom)->diffInDays(\Illuminate\Support\Carbon::parse($this->dateTo)) + 1);
         } elseif ($rows->isNotEmpty()) {
-            $dates = $rows->map(fn ($r) => optional($r->salesOrder?->order_date)->toDateString())->filter();
+            $dates = $rows->map(fn ($r) => optional($r->salesOrder?->invoice?->invoice_date ?? $r->salesOrder?->order_date)->toDateString())->filter();
             $days = max(1, (int) \Illuminate\Support\Carbon::parse($dates->min())->diffInDays(\Illuminate\Support\Carbon::parse($dates->max())) + 1);
         } else {
             $days = 1;
@@ -665,7 +675,7 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
                 <tbody>
                     @forelse ($rows as $row)
                         <tr>
-                            <td class="iv-l">{{ optional($row->salesOrder?->order_date)?->format('n/j/Y') }}</td>
+                            <td class="iv-l">{{ optional($row->salesOrder?->invoice?->invoice_date ?? $row->salesOrder?->order_date)?->format('n/j/Y') }}</td>
                             <td class="desk-num iv-l">
                                 @if ($row->salesOrder && Route::has('sales.orders.edit'))
                                     <a href="{{ route('sales.orders.edit', $row->salesOrder) }}" wire:navigate>{{ $row->salesOrder->order_number }}</a>

@@ -10,7 +10,11 @@ use Illuminate\Support\Facades\DB;
 /**
  * Item Velocity Report — how fast each item sells over a date window.
  *
- * Per item: orders, customers, qty sold, sales $, avg/day, avg/week, avg/month,
+ * Counts **invoiced** sales only (sales order with no invoice is excluded).
+ * Date window uses invoice_date; qty prefers qty_shipped when set, else qty_ordered
+ * (customer returns as negative lines net down the total).
+ *
+ * Per item: invoices, customers, qty sold, sales $, avg/day, avg/week, avg/month,
  * on hand, days of supply, last sold, rank and an ABC velocity class
  * (A = Fast ≈ top 80% of volume, B = Medium next 15%, C = Slow last 5%, N = No Sale).
  */
@@ -46,13 +50,16 @@ class ItemVelocityReport
         $days = max(1, (int) Carbon::parse($from)->diffInDays(Carbon::parse($to)) + 1);
         $itemFiltered = $categoryIds !== [] || $manufacturer !== '';
 
-        // ---- 1) Aggregate sales lines (DB side, works on MySQL + SQLite) ----
+        // ---- 1) Aggregate invoiced lines only (uninvoiced SOs do not count as sales) ----
         $base = DB::table('sales_order_lines as sol')
             ->join('sales_orders as so', 'so.id', '=', 'sol.sales_order_id')
+            ->join('invoices as inv', 'inv.sales_order_id', '=', 'so.id')
             ->where('so.company_id', $companyId)
-            ->whereDate('so.order_date', '>=', $from)
-            ->whereDate('so.order_date', '<=', $to)
+            ->where('inv.company_id', $companyId)
+            ->whereDate('inv.invoice_date', '>=', $from)
+            ->whereDate('inv.invoice_date', '<=', $to)
             ->whereRaw("UPPER(COALESCE(so.status, '')) NOT IN ('VOID', 'VOIDED', 'CANCELLED', 'CANCELED')")
+            ->whereRaw("UPPER(COALESCE(inv.status, '')) NOT IN ('VOID', 'VOIDED', 'CANCELLED', 'CANCELED')")
             ->when($customerId, fn ($q) => $q->where('so.customer_id', $customerId));
 
         if ($itemFiltered) {
@@ -61,17 +68,20 @@ class ItemVelocityReport
                 ->when($manufacturer !== '', fn ($q) => $q->where('it.manufacturer', $manufacturer));
         }
 
+        // Prefer shipped qty when present (incl. signed returns); else ordered.
+        $qtyExpr = 'SUM(CASE WHEN ABS(COALESCE(sol.qty_shipped, 0)) > 0.00001 THEN sol.qty_shipped ELSE sol.qty_ordered END)';
+
         $aggSelect = [
             DB::raw('MAX(sol.item_code) as item_code'),
             DB::raw('MAX(sol.description) as line_description'),
             DB::raw('MAX(sol.uom) as line_uom'),
-            DB::raw('SUM(sol.qty_ordered) as qty'),
+            DB::raw($qtyExpr.' as qty'),
             DB::raw('SUM(sol.qty_shipped) as qty_shipped'),
             DB::raw('SUM(sol.line_total) as sales'),
-            DB::raw('COUNT(DISTINCT so.id) as orders'),
+            DB::raw('COUNT(DISTINCT inv.id) as orders'),
             DB::raw('COUNT(DISTINCT so.customer_id) as customers'),
-            DB::raw('MIN(so.order_date) as first_sold'),
-            DB::raw('MAX(so.order_date) as last_sold'),
+            DB::raw('MIN(inv.invoice_date) as first_sold'),
+            DB::raw('MAX(inv.invoice_date) as last_sold'),
         ];
 
         $byItem = (clone $base)
@@ -190,7 +200,7 @@ class ItemVelocityReport
                 'sold_items' => $rows->where('qty', '>', 0)->count(),
                 'qty' => $totalQty,
                 'sales' => $totalSales,
-                'orders' => (int) (clone $base)->distinct()->count('so.id'),
+                'orders' => (int) (clone $base)->distinct()->count('inv.id'),
                 'avg_day' => $totalQty / $days,
                 'low_supply' => $rows->filter(fn ($r) => $r['days_supply'] !== null && $r['days_supply'] < 14)->count(),
                 'by_class' => $byClass,

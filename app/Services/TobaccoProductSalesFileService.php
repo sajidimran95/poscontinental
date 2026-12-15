@@ -264,7 +264,8 @@ class TobaccoProductSalesFileService
                 if ($qty == 0.0) {
                     continue;
                 }
-                $amount = max(0, $qty * (float) $line->price - (float) ($line->discount ?? 0));
+                // Signed amount so customer returns (negative qty) reduce MSA totals.
+                $amount = $qty * (float) $line->price - (float) ($line->discount ?? 0);
                 if (! isset($map[$id])) {
                     $map[$id] = ['item' => $item, 'qty' => 0.0, 'amount' => 0.0];
                 }
@@ -275,7 +276,16 @@ class TobaccoProductSalesFileService
 
         ksort($map);
 
-        return collect($map)->sortBy(fn ($row) => $this->itemCode14($row['item']))->values()
+        // Drop items fully returned (net qty ≤ 0); keep non-negative amount for BID/TOT.
+        return collect($map)
+            ->filter(fn ($row) => (float) $row['qty'] > 0.00001)
+            ->map(function ($row) {
+                $row['amount'] = max(0.0, (float) $row['amount']);
+
+                return $row;
+            })
+            ->sortBy(fn ($row) => $this->itemCode14($row['item']))
+            ->values()
             ->mapWithKeys(function ($row) {
                 return [(int) $row['item']->id => $row];
             });
@@ -315,7 +325,8 @@ class TobaccoProductSalesFileService
                 if ($qty == 0.0) {
                     continue;
                 }
-                $amount = max(0, $qty * (float) $line->price - (float) ($line->discount ?? 0));
+                // Signed amount so returns reduce net PUR qty/dollars for the customer.
+                $amount = $qty * (float) $line->price - (float) ($line->discount ?? 0);
                 $out[$cid]['lines'][] = [
                     'item' => $item,
                     'qty' => $qty,
@@ -324,6 +335,40 @@ class TobaccoProductSalesFileService
                 ];
             }
 
+            if ($out[$cid]['lines'] === []) {
+                unset($out[$cid]);
+            }
+        }
+
+        // Net sales − returns per customer + item (same period file).
+        foreach ($out as $cid => $bucket) {
+            $net = [];
+            foreach ($bucket['lines'] as $sale) {
+                $id = (int) $sale['item']->id;
+                if (! isset($net[$id])) {
+                    $net[$id] = [
+                        'item' => $sale['item'],
+                        'qty' => 0.0,
+                        'amount' => 0.0,
+                        'date' => $sale['date'],
+                    ];
+                }
+                $net[$id]['qty'] += (float) $sale['qty'];
+                $net[$id]['amount'] += (float) $sale['amount'];
+                // Keep latest invoice date for the net PUR row.
+                if ($sale['date'] > $net[$id]['date']) {
+                    $net[$id]['date'] = $sale['date'];
+                }
+            }
+            $out[$cid]['lines'] = collect($net)
+                ->filter(fn ($row) => (float) $row['qty'] > 0.00001)
+                ->map(function ($row) {
+                    $row['amount'] = max(0.0, (float) $row['amount']);
+
+                    return $row;
+                })
+                ->values()
+                ->all();
             if ($out[$cid]['lines'] === []) {
                 unset($out[$cid]);
             }
@@ -339,8 +384,13 @@ class TobaccoProductSalesFileService
         $shipped = (float) ($line->qty_shipped ?? 0);
         $ordered = (float) ($line->qty_ordered ?? 0);
 
-        // Prefer shipped when present; otherwise ordered (many invoiced orders leave shipped = 0).
-        return $shipped > 0 ? $shipped : $ordered;
+        // Prefer shipped when it has magnitude (sale or return); otherwise ordered.
+        // Return lines are negative qty_ordered — must not be forced to 0 here.
+        if (abs($shipped) > 0.00001) {
+            return $shipped;
+        }
+
+        return $ordered;
     }
 
     protected function invoiceLines(Invoice $invoice): Collection

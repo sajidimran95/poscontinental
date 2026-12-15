@@ -378,6 +378,48 @@ class TobaccoProductSalesFileServiceTest extends TestCase
         $this->assertSame('00000000002', substr($pur, 105, 11));
     }
 
+    public function test_return_without_in_period_sale_is_omitted_from_msa(): void
+    {
+        $item = new Item([
+            'item_code' => 'RET1',
+            'primary_upc' => '609249900425',
+            'description' => 'ZYN TEST RETURN ONLY',
+            'tobacco_product_type' => 'otp',
+            'msa_reporting' => true,
+        ]);
+        $item->id = 79;
+        $item->setRelation('category', new Category(['name' => 'Tobacco']));
+
+        $customer = new Customer([
+            'customer_id' => '2118',
+            'company_name' => 'RETURN STORE',
+            'address' => '1 MAIN',
+            'city' => 'DETROIT',
+            'state' => 'MI',
+            'zip_code' => '48201',
+        ]);
+        $customer->id = 2118;
+
+        $retLine = new SalesOrderLine(['qty_ordered' => -3, 'qty_shipped' => -3, 'price' => 22, 'discount' => 0]);
+        $retLine->setRelation('item', $item);
+        $retOrder = new SalesOrder(['status' => 'Invoiced']);
+        $retOrder->setRelation('lines', collect([$retLine]));
+        $retInv = new Invoice(['invoice_date' => '2026-11-19', 'status' => 'PAID']);
+        $retInv->setRelation('customer', $customer);
+        $retInv->setRelation('salesOrder', $retOrder);
+
+        $file = app(TobaccoProductSalesFileService::class)->build(
+            $this->company(['msa_distributor_id' => '17000299']),
+            '2026-11-01',
+            '2026-12-12',
+            collect([$retInv]),
+            'all'
+        );
+
+        $pur = collect(preg_split("/\r\n|\n/", $file))->first(fn ($line) => str_starts_with($line, 'PUR'));
+        $this->assertNull($pur, 'MSA is sales-only — return with no in-period sale must be omitted');
+    }
+
     public function test_void_invoice_is_excluded_from_tob_file(): void
     {
         $item = new Item([

@@ -434,13 +434,22 @@ new #[Layout('layouts.app'), Title('MSA Report')] class extends Component
             return 0;
         }
 
+        // Sales-only (same as MSA file): void invoices/SOs out; return lines (negative qty) out.
         return (int) DB::table('invoices as inv')
-            ->join('sales_order_lines as l', 'l.sales_order_id', '=', 'inv.sales_order_id')
+            ->join('sales_orders as so', 'so.id', '=', 'inv.sales_order_id')
+            ->join('sales_order_lines as l', 'l.sales_order_id', '=', 'so.id')
             ->where('inv.company_id', $companyId)
+            ->whereRaw("UPPER(COALESCE(inv.status, '')) NOT IN ('VOID', 'VOIDED', 'CANCELLED', 'CANCELED')")
+            ->whereRaw("UPPER(COALESCE(so.status, '')) NOT IN ('VOID', 'VOIDED', 'CANCELLED', 'CANCELED')")
             ->whereBetween('inv.invoice_date', [$this->period_start, $this->period_end])
             ->whereIn('l.item_id', $itemIds)
             ->where(function ($q) {
-                $q->where('l.qty_shipped', '>', 0)->orWhere('l.qty_ordered', '>', 0);
+                // Prefer shipped when set; only positive sale qty counts (returns are not sales).
+                $q->where('l.qty_shipped', '>', 0)
+                    ->orWhere(function ($q2) {
+                        $q2->whereRaw('ABS(COALESCE(l.qty_shipped, 0)) < 0.00001')
+                            ->where('l.qty_ordered', '>', 0);
+                    });
             })
             ->count();
     }
@@ -589,6 +598,7 @@ new #[Layout('layouts.app'), Title('MSA Report')] class extends Component
         $invoices = Invoice::query()
             ->with(['customer', 'salesOrder.lines.item.category', 'salesOrder.lines.item.subcategory'])
             ->where('company_id', $companyId)
+            ->notVoid()
             ->whereDate('invoice_date', '>=', $this->period_start)
             ->whereDate('invoice_date', '<=', $this->period_end)
             ->get();

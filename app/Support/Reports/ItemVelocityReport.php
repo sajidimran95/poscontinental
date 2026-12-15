@@ -11,8 +11,9 @@ use Illuminate\Support\Facades\DB;
  * Item Velocity Report — how fast each item sells over a date window.
  *
  * Counts **invoiced** sales only (sales order with no invoice is excluded).
- * Date window uses invoice_date; qty prefers qty_shipped when set, else qty_ordered
- * (customer returns as negative lines net down the total).
+ * Date window uses invoice_date; qty prefers qty_shipped when set, else qty_ordered.
+ * Same as MSA: returns reduce that customer's in-period sales; orphan returns
+ * (no matching sale in period for that customer) are not counted.
  *
  * Per item: invoices, customers, qty sold, sales $, avg/day, avg/week, avg/month,
  * on hand, days of supply, last sold, rank and an ABC velocity class
@@ -69,35 +70,78 @@ class ItemVelocityReport
         }
 
         // Prefer shipped qty when present (incl. signed returns); else ordered.
-        $qtyExpr = 'SUM(CASE WHEN ABS(COALESCE(sol.qty_shipped, 0)) > 0.00001 THEN sol.qty_shipped ELSE sol.qty_ordered END)';
+        $lineQty = 'CASE WHEN ABS(COALESCE(sol.qty_shipped, 0)) > 0.00001 THEN sol.qty_shipped ELSE sol.qty_ordered END';
 
-        $aggSelect = [
+        // Per customer first (MSA-style): orphan returns do not reduce other customers' sales.
+        $custAggSelect = [
             DB::raw('MAX(sol.item_code) as item_code'),
             DB::raw('MAX(sol.description) as line_description'),
             DB::raw('MAX(sol.uom) as line_uom'),
-            DB::raw($qtyExpr.' as qty'),
+            DB::raw('SUM('.$lineQty.') as qty'),
             DB::raw('SUM(sol.qty_shipped) as qty_shipped'),
             DB::raw('SUM(sol.line_total) as sales'),
             DB::raw('COUNT(DISTINCT inv.id) as orders'),
-            DB::raw('COUNT(DISTINCT so.customer_id) as customers'),
             DB::raw('MIN(inv.invoice_date) as first_sold'),
             DB::raw('MAX(inv.invoice_date) as last_sold'),
         ];
 
-        $byItem = (clone $base)
+        $byItemCust = (clone $base)
             ->whereNotNull('sol.item_id')
-            ->groupBy('sol.item_id')
-            ->get(array_merge(['sol.item_id'], $aggSelect));
+            ->groupBy('sol.item_id', 'so.customer_id')
+            ->get(array_merge(['sol.item_id', 'so.customer_id'], $custAggSelect));
+
+        $byItem = $byItemCust
+            ->groupBy(fn ($r) => (int) $r->item_id)
+            ->map(function (Collection $rows) {
+                $positive = $rows->filter(fn ($r) => (float) $r->qty > 0.00001);
+                $first = $rows->first();
+
+                return (object) [
+                    'item_id' => $first->item_id,
+                    'item_code' => $first->item_code,
+                    'line_description' => $first->line_description,
+                    'line_uom' => $first->line_uom,
+                    'qty' => (float) $positive->sum(fn ($r) => (float) $r->qty),
+                    'qty_shipped' => (float) $positive->sum(fn ($r) => (float) $r->qty_shipped),
+                    'sales' => (float) $positive->sum(fn ($r) => (float) $r->sales),
+                    'orders' => (int) $positive->sum(fn ($r) => (int) $r->orders),
+                    'customers' => $positive->count(),
+                    'first_sold' => $positive->min('first_sold') ?? $first->first_sold,
+                    'last_sold' => $positive->max('last_sold') ?? $first->last_sold,
+                ];
+            })
+            ->values();
 
         // Lines without an item link (free-typed codes) — only when no item filter applies.
         $byCode = collect();
         if (! $itemFiltered) {
-            $byCode = (clone $base)
+            $byCodeCust = (clone $base)
                 ->whereNull('sol.item_id')
                 ->whereNotNull('sol.item_code')
                 ->where('sol.item_code', '!=', '')
-                ->groupBy('sol.item_code')
-                ->get($aggSelect);
+                ->groupBy('sol.item_code', 'so.customer_id')
+                ->get(array_merge(['sol.item_code', 'so.customer_id'], $custAggSelect));
+
+            $byCode = $byCodeCust
+                ->groupBy(fn ($r) => (string) $r->item_code)
+                ->map(function (Collection $rows) {
+                    $positive = $rows->filter(fn ($r) => (float) $r->qty > 0.00001);
+                    $first = $rows->first();
+
+                    return (object) [
+                        'item_code' => $first->item_code,
+                        'line_description' => $first->line_description,
+                        'line_uom' => $first->line_uom,
+                        'qty' => (float) $positive->sum(fn ($r) => (float) $r->qty),
+                        'qty_shipped' => (float) $positive->sum(fn ($r) => (float) $r->qty_shipped),
+                        'sales' => (float) $positive->sum(fn ($r) => (float) $r->sales),
+                        'orders' => (int) $positive->sum(fn ($r) => (int) $r->orders),
+                        'customers' => $positive->count(),
+                        'first_sold' => $positive->min('first_sold') ?? $first->first_sold,
+                        'last_sold' => $positive->max('last_sold') ?? $first->last_sold,
+                    ];
+                })
+                ->values();
         }
 
         // ---- 2) Item master data ----

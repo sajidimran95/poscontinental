@@ -97,9 +97,8 @@ class TobaccoProductSalesFileService
             $lines[] = $this->sid($custNo, $shipNo, $extNo, $bucket['customer'], $company);
 
             // One PUR per customer + product code + date (MSA rejects duplicate keys).
-            // Returns are not sales: net signed qty/amount per customer+product+date.
-            // Net <= 0 → no PUR (fully returned / return-only day does not count as a sale).
-            // Field 005 stays 0 — returns already removed from 001.
+            // MSA is sales-only: returns reduce that customer's in-period sales (FIFO);
+            // leftover / return-only qty is omitted (never written as sale or return).
             $grouped = [];
             foreach ($bucket['lines'] as $sale) {
                 /** @var Item $item */
@@ -113,9 +112,9 @@ class TobaccoProductSalesFileService
                 $grouped[$key]['amount'] += (float) $sale['amount'];
             }
 
-            // Apply returns against that customer's sales of the same product (FIFO).
-            // Leftover returns (e.g. sale was before the report period) go to PUR field 005
-            // so they still reduce net sold — returns are never counted as sales.
+            // Apply returns against that customer's in-period sales of the same product (FIFO).
+            // MSA is sales-only: leftover returns (no matching sale in period) are dropped —
+            // they are not written to PUR sales or returns fields.
             $byCode = [];
             foreach ($grouped as $row) {
                 $byCode[$row['code']][] = $row;
@@ -124,11 +123,9 @@ class TobaccoProductSalesFileService
             foreach ($byCode as $code14 => $rows) {
                 usort($rows, fn ($a, $b) => strcmp($a['date'], $b['date']));
                 $returnPool = 0.0;
-                $lastReturnDate = null;
                 foreach ($rows as $row) {
                     if ($row['qty'] < 0) {
                         $returnPool += abs($row['qty']);
-                        $lastReturnDate = $row['date'];
                     }
                 }
                 foreach ($rows as $row) {
@@ -143,35 +140,23 @@ class TobaccoProductSalesFileService
                     } else {
                         $row['amount'] = max(0.0, $row['amount']);
                     }
-                    $row['returns'] = 0.0;
                     if ($row['qty'] > 0.00001) {
                         $grouped[$code14.'|'.$row['date']] = $row;
                     }
                 }
-                if ($returnPool > 0.00001 && $lastReturnDate) {
-                    // Return with no in-period sale for this customer — still not a sale.
-                    $grouped[$code14.'|'.$lastReturnDate.'|ret'] = [
-                        'code' => $code14,
-                        'date' => $lastReturnDate,
-                        'qty' => 0.0,
-                        'amount' => 0.0,
-                        'returns' => $returnPool,
-                    ];
-                }
+                // $returnPool leftover intentionally ignored — not a sale for this period.
             }
             ksort($grouped);
 
             foreach ($grouped as $sale) {
-                $qtyInt = max(0, (int) round($sale['qty']));
-                $retInt = max(0, (int) round($sale['returns'] ?? 0));
-                if ($qtyInt <= 0 && $retInt <= 0) {
+                $qtyInt = (int) round($sale['qty']);
+                if ($qtyInt <= 0) {
                     continue;
                 }
                 $cents = max(0, (int) round($sale['amount'] * 100));
-                $lines[] = $this->pur($custNo, $shipNo, $extNo, $sale['code'], $sale['date'], $qtyInt, $cents, $retInt);
+                $lines[] = $this->pur($custNo, $shipNo, $extNo, $sale['code'], $sale['date'], $qtyInt, $cents, 0);
                 $purCount++;
                 $totalQty += $qtyInt;
-                $totalReturns += $retInt;
             }
         }
 
@@ -340,8 +325,9 @@ class TobaccoProductSalesFileService
 
         ksort($map);
 
-        // Keep every item with activity (sale or return): each PUR must have a matching BID.
+        // BID only for items with net positive sales (returns are not MSA sales).
         return collect($map)
+            ->filter(fn ($row) => (float) $row['qty'] > 0.00001)
             ->sortBy(fn ($row) => $this->itemCode14($row['item']))
             ->values()
             ->mapWithKeys(function ($row) {

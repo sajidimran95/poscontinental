@@ -2047,13 +2047,18 @@
 
     .so-item-browse-table {
         width: 100%;
+        min-width: 100%;
         border-collapse: collapse;
         table-layout: fixed;
         font-size: 13px;
     }
 
+    .so-item-browse-table colgroup col {
+        max-width: none;
+    }
+
     .so-item-browse-table col.col-code { width: 7.5rem; }
-    .so-item-browse-table col.col-desc { width: auto; }
+    .so-item-browse-table col.col-desc { width: 55%; min-width: 14rem; }
     .so-item-browse-table col.col-uom { width: 4.5rem; }
     .so-item-browse-table col.col-stock { width: 5.75rem; }
     .so-item-browse-table col.col-price { width: 5.5rem; }

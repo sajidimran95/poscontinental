@@ -615,8 +615,13 @@ function initDeskColResize() {
                 clearCellColumnStyles(table);
             }
             saved.forEach(function (th) {
+                const key = th.getAttribute('data-col');
+                // Browse: Description stays fluid so it fills width after Alias was removed.
+                if (fillWidth && key === 'description') {
+                    return;
+                }
                 const index = Array.from(th.parentNode.children).indexOf(th);
-                setColumnWidth(table, index, map[th.getAttribute('data-col')]);
+                setColumnWidth(table, index, map[key]);
             });
         });
     };
@@ -637,9 +642,11 @@ function initDeskColResize() {
         if (browse) {
             const col = table.querySelector('colgroup col:nth-child(' + (index + 1) + ')');
             if (col) {
+                // No maxWidth — leftover space can fill (esp. Description) so the table
+                // does not leave an empty gap after the last column.
                 col.style.width = px;
                 col.style.minWidth = px;
-                col.style.maxWidth = px;
+                col.style.maxWidth = '';
             }
             return;
         }
@@ -676,6 +683,16 @@ function initDeskColResize() {
         }
         const ths = table.querySelectorAll('thead th');
         ths.forEach(function (th, index) {
+            const key = th.getAttribute('data-col');
+            if (browse && key === 'description') {
+                const col = table.querySelector('colgroup col:nth-child(' + (index + 1) + ')');
+                if (col) {
+                    col.style.width = '';
+                    col.style.minWidth = '14rem';
+                    col.style.maxWidth = '';
+                }
+                return;
+            }
             const w = Math.max(MIN, Math.round(th.getBoundingClientRect().width));
             setColumnWidth(table, index, w);
         });

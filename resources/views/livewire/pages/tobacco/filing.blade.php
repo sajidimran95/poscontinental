@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Volt\Component;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 new #[Layout('layouts.app'), Title('MSA Report')] class extends Component
@@ -548,6 +549,40 @@ new #[Layout('layouts.app'), Title('MSA Report')] class extends Component
         }, $filename, ['Content-Type' => 'application/xml']);
     }
 
+    /** Excel (.xlsx) copy of the same State / MSA schedule rows (XML still used for e-file). */
+    public function downloadXlsx(TobaccoXmlService $xmlService): BinaryFileResponse|RedirectResponse|null
+    {
+        if ($this->isMsaFileReport()) {
+            return $this->downloadAllSalesFile();
+        }
+
+        try {
+            [$receivings, $invoices, $creditMemos, $stamps] = $this->loadPeriodData();
+            [$filer, $product] = $this->resolveReturn();
+            $filename = $this->msaDownloadFilename($product, 'xlsx');
+            $this->skipRender();
+
+            return $xmlService->downloadXlsx(
+                auth()->user()->company,
+                $filer,
+                $product,
+                $this->period_start,
+                $this->period_end,
+                $receivings,
+                $invoices,
+                $creditMemos,
+                $stamps,
+                $this->process_type,
+                $filename,
+            );
+        } catch (\Throwable $e) {
+            $this->validation_status = 'invalid';
+            $this->validation_errors = [$e->getMessage()];
+
+            return null;
+        }
+    }
+
     public function downloadAllSalesFile(): RedirectResponse
     {
         $this->return_type = 'msa_report';
@@ -672,6 +707,7 @@ new #[Layout('layouts.app'), Title('MSA Report')] class extends Component
                 @else
                     <button type="button" wire:click="validateXml" class="desk-btn">Validate XML</button>
                     <button type="button" wire:click="downloadXml" class="desk-btn desk-btn-primary">Download XML</button>
+                    <button type="button" wire:click="downloadXlsx" class="desk-btn" title="Excel spreadsheet of the same schedule rows">Download XLSX</button>
                 @endif
                 @if ($needsStamps)
                     <a href="{{ route('inventory.stamp-inventory') }}" wire:navigate class="desk-btn">Stamp Inventory</a>

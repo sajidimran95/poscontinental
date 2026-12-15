@@ -237,21 +237,35 @@
             .so-browse-tool-btn.is-primary svg {
                 stroke-width: 2.2;
             }
+            .so-item-browse-scroll > .so-item-browse-table,
             .so-item-browse-table {
                 width: 100% !important;
+                min-width: 100% !important;
+                max-width: none !important;
                 table-layout: fixed !important;
                 border-collapse: collapse;
                 font-size: 13px;
             }
+            /* Never leave a dead gap after Stock — col max-widths from resize must not win. */
+            .so-item-browse-table colgroup col {
+                max-width: none !important;
+            }
             .so-item-browse-table col.col-check { width: 2.4rem; }
             .so-item-browse-table col.col-code { width: 7rem; }
-            .so-item-browse-table col.col-alias { width: 11rem; }
-            .so-item-browse-table col.col-desc { width: auto; }
+            .so-item-browse-table col.col-desc {
+                width: 55% !important;
+                min-width: 14rem !important;
+            }
             .so-item-browse-table col.col-uom { width: 3.75rem; }
             .so-item-browse-table col.col-price { width: 5.5rem; }
             .so-item-browse-table col.col-qty { width: 4.75rem; }
             .so-item-browse-table col.col-avail { width: 5rem; }
             .so-item-browse-table col.col-stock { width: 5rem; }
+            .so-item-browse-table thead th[data-col="description"],
+            .so-item-browse-table td.col-desc-cell {
+                width: auto !important;
+                max-width: none !important;
+            }
             .so-item-browse-table thead th,
             .so-item-browse-table tbody td {
                 box-sizing: border-box;
@@ -334,9 +348,6 @@
                 text-overflow: ellipsis;
                 color: #0f172a;
                 line-height: 1.35;
-            }
-            .so-item-browse-table {
-                min-width: 58rem;
             }
             .so-item-browse-table td.col-desc-cell {
                 white-space: nowrap;
@@ -591,7 +602,7 @@
                     border-top: 0 !important;
                 }
                 .so-item-browse-table {
-                    min-width: 34rem;
+                    min-width: 100%;
                     font-size: 11.5px;
                 }
             }
@@ -641,6 +652,29 @@
                 expanded: (window.__browseDescExpanded && typeof window.__browseDescExpanded === 'object') ? window.__browseDescExpanded : {},
                 lastClickAt: 0,
                 lastClickId: 0,
+                fillBrowseTable() {
+                    try {
+                        Object.keys(localStorage)
+                            .filter((k) => k.indexOf('desk.colw.so-item-browse') === 0)
+                            .forEach((k) => localStorage.removeItem(k));
+                    } catch (e) {}
+                    const table = this.$root.querySelector('table.so-item-browse-table');
+                    if (!table) return;
+                    table.style.width = '100%';
+                    table.style.minWidth = '100%';
+                    table.style.maxWidth = 'none';
+                    table.style.tableLayout = 'fixed';
+                    table.querySelectorAll('colgroup col').forEach((col) => {
+                        col.style.maxWidth = '';
+                        if (col.classList.contains('col-desc')) {
+                            col.style.width = '';
+                            col.style.minWidth = '';
+                        }
+                    });
+                    if (typeof window.applyDeskColWidths === 'function') {
+                        window.applyDeskColWidths();
+                    }
+                },
                 isChecked(id) { return this.checked.indexOf(Number(id)) !== -1; },
                 isDescOpen(id) { return !!this.expanded[Number(id)]; },
                 toggleDesc(id) {
@@ -766,6 +800,7 @@
                 }
             }"
             :style="x === null ? {} : { left: x + 'px', top: y + 'px', right: 'auto' }"
+            x-init="fillBrowseTable(); $nextTick(() => fillBrowseTable()); setTimeout(() => fillBrowseTable(), 50)"
             @mousemove.window="move($event)"
             @mouseup.window="stop()"
             @browse-checks-cleared.window="clearChecked()"
@@ -871,11 +906,10 @@
                             }
                         "
                     >
-                        <table class="so-item-browse-table desk-table-resizable" data-col-resize="so-item-browse-v4" data-excel-grid>
+                        <table class="so-item-browse-table desk-table-resizable" data-col-resize="so-item-browse-v7" data-excel-grid>
                             <colgroup>
                                 <col class="col-check" />
                                 <col class="col-code" />
-                                <col class="col-alias" />
                                 <col class="col-desc" />
                                 <col class="col-uom" />
                                 <col class="col-price" />
@@ -917,10 +951,6 @@
                                         <button type="button" class="so-browse-sort-btn" wire:click="sortBrowseBy('item_code')" title="Sort by Item Code">
                                             <span>Item Code</span><span class="so-browse-sort-ico">{!! $bsIco('item_code') !!}</span>
                                         </button>
-                                        <span class="desk-col-resizer" title="Drag to resize" aria-hidden="true"></span>
-                                    </th>
-                                    <th scope="col" data-col="alias" title="Alternate UPC / price alias codes">
-                                        Alias
                                         <span class="desk-col-resizer" title="Drag to resize" aria-hidden="true"></span>
                                     </th>
                                     <th scope="col" data-col="description" @class(['is-sorted' => $bsField === 'description'])>
@@ -984,7 +1014,6 @@
                                             />
                                         </td>
                                         <td class="font-mono" data-excel-value="{{ $bi['item_code'] }}">{{ $bi['item_code'] }}</td>
-                                        <td class="font-mono" title="{{ $bi['alias'] ?? '' }}">{{ ($bi['alias'] ?? '') !== '' ? $bi['alias'] : '—' }}</td>
                                         <td class="col-desc-cell" title="{{ $bi['description'] }}">
                                             <span class="item-desc-text">{{ $bi['description'] }}</span>
                                         </td>

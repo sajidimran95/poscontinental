@@ -96,14 +96,33 @@ class TobaccoProductSalesFileService
             [$custNo, $shipNo, $extNo] = $this->uniqueSidKeys($bucket['customer'], $sidCount, $usedSid);
             $lines[] = $this->sid($custNo, $shipNo, $extNo, $bucket['customer'], $company);
 
+            // One PUR per customer + product code. Returns (negative qty) net against sales
+            // in the period before rounding, so totals match real sales and MSA never sees
+            // duplicate keys (items sharing a UPC are merged). Date = last sale date.
+            $grouped = [];
             foreach ($bucket['lines'] as $sale) {
                 /** @var Item $item */
                 $item = $sale['item'];
+                $key = $itemIndex[(int) $item->id] ?? $this->itemCode14($item);
+                if (! isset($grouped[$key])) {
+                    $grouped[$key] = ['item' => $item, 'date' => $sale['date'], 'qty' => 0.0, 'amount' => 0.0];
+                }
+                if ($sale['qty'] > 0 && $sale['date'] > $grouped[$key]['date']) {
+                    $grouped[$key]['date'] = $sale['date'];
+                }
+                $grouped[$key]['qty'] += (float) $sale['qty'];
+                $grouped[$key]['amount'] += (float) $sale['amount'];
+            }
+            ksort($grouped);
+
+            foreach ($grouped as $sale) {
+                $item = $sale['item'];
                 $code14 = $itemIndex[(int) $item->id] ?? $this->itemCode14($item);
-                $qty = (float) $sale['qty'];
-                $amount = (float) $sale['amount'];
-                $qtyInt = max(0, (int) round($qty));
-                $cents = max(0, (int) round($amount * 100));
+                $qtyInt = max(0, (int) round($sale['qty']));
+                $cents = max(0, (int) round($sale['amount'] * 100));
+                if ($qtyInt === 0 && $cents === 0) {
+                    continue;
+                }
                 $lines[] = $this->pur($custNo, $shipNo, $extNo, $code14, $sale['date'], $qtyInt, $cents);
                 $purCount++;
                 $totalQty += $qtyInt;
@@ -315,7 +334,8 @@ class TobaccoProductSalesFileService
                 if ($qty == 0.0) {
                     continue;
                 }
-                $amount = max(0, $qty * (float) $line->price - (float) ($line->discount ?? 0));
+                $discount = (float) ($line->discount ?? 0);
+                $amount = $qty * (float) $line->price - ($qty < 0 ? -abs($discount) : abs($discount));
                 $out[$cid]['lines'][] = [
                     'item' => $item,
                     'qty' => $qty,
@@ -385,13 +405,7 @@ class TobaccoProductSalesFileService
             .(string) ($item->subcategory?->name ?? '')
         ));
 
-        foreach (['hemp', 'thc', 'delta-8', 'delta-9', 'delta 8', 'delta 9', 'delta8', 'delta9', 'cannabis'] as $needle) {
-            if (str_contains($hay, $needle)) {
-                return true;
-            }
-        }
-
-        return false;
+        return (bool) preg_match('/\b(hemp|thc|thca|delta[\s-]?[89]|cannabis)\b/', $hay);
     }
 
     /** Items per selling unit (pack 20, carton 200, 5ct pouch 5). */
@@ -713,7 +727,7 @@ class TobaccoProductSalesFileService
 
         $isWalkIn = ! $customer
             || strtoupper((string) ($customer->customer_id ?? '')) === 'WALKIN'
-            || stripos((string) ($customer->company_name ?? ''), 'walk') !== false;
+            || preg_match('/^\s*walk[\s-]?in\s+customer\s*$/i', (string) ($customer->company_name ?? '')) === 1;
 
         $name = $this->upperAscii((string) (
             $customer?->company_name

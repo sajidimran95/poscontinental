@@ -908,10 +908,12 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
             $buffer = [];
             $flush = function (array $chunk): \Generator {
                 $uoms = $this->browseUomsForRows($chunk);
+                $aliases = $this->browseAliasesForRows($chunk);
                 foreach ($chunk as $row) {
                     $id = (int) $row->id;
                     yield [
                         (string) $row->item_code,
+                        (string) ($aliases[$id] ?? ''),
                         (string) ($row->description ?? ''),
                         (string) ($uoms[$id] ?? ''),
                         $row->list_price,
@@ -932,7 +934,7 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
             }
         })();
 
-        return ExcelCsv::download('browse-items.csv', ['Item Code', 'Description', 'UOM', 'Price', 'Available', 'On Hand'], $rows);
+        return ExcelCsv::download('browse-items.csv', ['Item Code', 'Alias', 'Description', 'UOM', 'Price', 'Available', 'On Hand'], $rows);
     }
 
     protected function persistCreateWindowDraft(bool $force = true): void
@@ -1978,6 +1980,7 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
             'canChangePrice' => $this->userCanChangeOrderPrice(),
             'itemNewDays' => defined(Item::class.'::NEW_ITEM_DAYS') ? Item::NEW_ITEM_DAYS : 30,
             'oversellingOn' => StockPolicy::allowsNegativeStock(),
+            'browseSearchPlaceholder' => 'Code, UPC, alias, or words in the description',
             'favorites' => [
                 'not_invoiced' => 'Not Invoiced',
                 'all' => 'All Open Orders',
@@ -2678,6 +2681,7 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
                 'list_price',
                 'quantity_in_stock',
                 'allocated_qty',
+                'primary_upc',
                 'created_at',
             ]);
 
@@ -2687,16 +2691,18 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
         }
 
         $uoms = $this->browseUomsForRows($rows);
+        $aliases = $this->browseAliasesForRows($rows);
 
         // Skip price-history alerts here — they made F2 open slow (~10k catalog).
         // Alerts still appear when the item is actually added to the order.
-        $mapped = $rows->map(function ($row) use ($newSince, $uoms) {
+        $mapped = $rows->map(function ($row) use ($newSince, $uoms, $aliases) {
             $created = $row->created_at ? \Illuminate\Support\Carbon::parse($row->created_at) : null;
             $id = (int) $row->id;
 
             return [
                 'id' => $id,
                 'item_code' => (string) $row->item_code,
+                'alias' => $aliases[$id] ?? '',
                 'description' => $row->description,
                 'unit_of_measure' => $uoms[$id] ?? '',
                 'list_price' => $row->list_price,
@@ -5456,6 +5462,11 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
             $this->salesOrder->refresh()->loadMissing('invoice');
         }
 
+        // New orders always keep the create-day date (UI is readonly; enforce on save too).
+        if (! $this->salesOrder?->exists) {
+            $this->order_date = now()->toDateString();
+        }
+
         try {
             $this->validate([
                 'order_number' => 'required|string|max:64',
@@ -6522,7 +6533,8 @@ new #[Layout('layouts.app'), Title('New Sales Order')] class extends Component
                             <div class="so-form-row so-form-row-side">
                                 <label class="so-form-lbl so-field-req" for="order_date">Order Date</label>
                                 <div class="so-form-ctl">
-                                    <input id="order_date" type="date" wire:model="order_date" class="so-input @error('order_date') is-invalid @enderror" aria-label="Order Date" />
+                                    {{-- Locked: always the day the order is placed (not manually editable). --}}
+                                    <input id="order_date" type="date" wire:model="order_date" class="so-input @error('order_date') is-invalid @enderror" aria-label="Order Date" readonly tabindex="-1" />
                                     @error('order_date') <p class="so-field-error" role="alert">{{ $message }}</p> @enderror
                                 </div>
                             </div>

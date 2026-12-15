@@ -121,4 +121,96 @@ trait SortsItemBrowse
 
         return $resolved;
     }
+
+    /**
+     * Alias for browse: non-primary UPCs + price-grid alias codes (same idea as Items export).
+     *
+     * @param  iterable<int, object>  $rows
+     * @return array<int, string> item_id => alias display
+     */
+    protected function browseAliasesForRows(iterable $rows): array
+    {
+        $ids = [];
+        $primaryByItem = [];
+        foreach ($rows as $row) {
+            $id = (int) ($row->id ?? 0);
+            if ($id <= 0) {
+                continue;
+            }
+            $ids[] = $id;
+            $primary = trim((string) ($row->primary_upc ?? ''));
+            if ($primary !== '') {
+                $primaryByItem[$id] = $primary;
+            }
+        }
+        $ids = array_values(array_unique($ids));
+        if ($ids === []) {
+            return [];
+        }
+
+        // Load primary_upc when browse SELECT omitted it.
+        $missingPrimary = array_values(array_diff($ids, array_keys($primaryByItem)));
+        if ($missingPrimary !== []) {
+            $primaries = \Illuminate\Support\Facades\DB::table('items')
+                ->whereIn('id', $missingPrimary)
+                ->whereRaw("TRIM(IFNULL(primary_upc, '')) <> ''")
+                ->get(['id', 'primary_upc']);
+            foreach ($primaries as $row) {
+                $primaryByItem[(int) $row->id] = trim((string) $row->primary_upc);
+            }
+        }
+
+        $others = [];
+        $upcRows = \Illuminate\Support\Facades\DB::table('item_upcs')
+            ->whereIn('item_id', $ids)
+            ->whereRaw("TRIM(IFNULL(upc, '')) <> ''")
+            ->orderByDesc('is_primary')
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get(['item_id', 'upc', 'is_primary']);
+
+        foreach ($upcRows as $row) {
+            $id = (int) $row->item_id;
+            $code = trim((string) $row->upc);
+            if ($code === '') {
+                continue;
+            }
+            if (($primaryByItem[$id] ?? '') === '') {
+                $primaryByItem[$id] = $code;
+
+                continue;
+            }
+            if (strcasecmp($primaryByItem[$id], $code) !== 0) {
+                $others[$id][$code] = $code;
+            }
+        }
+
+        $aliasRows = \Illuminate\Support\Facades\DB::table('item_prices')
+            ->whereIn('item_id', $ids)
+            ->whereRaw("TRIM(IFNULL(alias_code, '')) <> ''")
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get(['item_id', 'alias_code']);
+
+        foreach ($aliasRows as $row) {
+            $id = (int) $row->item_id;
+            $code = trim((string) $row->alias_code);
+            if ($code === '') {
+                continue;
+            }
+            if (strcasecmp($primaryByItem[$id] ?? '', $code) === 0) {
+                continue;
+            }
+            $others[$id][$code] = $code;
+        }
+
+        $out = [];
+        foreach ($ids as $id) {
+            if (! empty($others[$id])) {
+                $out[$id] = implode(', ', array_values($others[$id]));
+            }
+        }
+
+        return $out;
+    }
 }

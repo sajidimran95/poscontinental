@@ -191,7 +191,24 @@ class User extends Authenticatable
             return true;
         }
 
+        // Time Clock: available to every signed-in user.
+        if ($feature === 'attendance.clock') {
+            return true;
+        }
+
         $this->loadMissing('role');
+
+        // Attendance report: only when explicitly granted (opt-in).
+        if ($feature === 'attendance.report') {
+            if (is_array($this->permissions) && $this->permissions !== []) {
+                return AppFeatures::grants($this->permissions, $feature, $action);
+            }
+            if (! $this->role || $this->role->permissions === null) {
+                return false;
+            }
+
+            return AppFeatures::grants($this->role->permissions, $feature, $action);
+        }
 
         if (is_array($this->permissions) && $this->permissions !== []) {
             return AppFeatures::grants($this->permissions, $feature, $action);

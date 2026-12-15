@@ -77,8 +77,8 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
     public function mount(): void
     {
         $today = now()->toDateString();
-        // New Orders = every non-invoiced order (no date window by default).
-        if ($this->favorite !== 'new') {
+        // New Orders / Credits = full list (no date window by default).
+        if (! in_array($this->favorite, ['new', 'credits'], true)) {
             if ($this->dateFrom === '') {
                 $this->dateFrom = $this->favorite === 'today' ? now()->subDay()->toDateString() : $today;
             }
@@ -148,6 +148,15 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
             $this->dateTo = $today;
         } elseif ($this->favorite === 'new') {
             // New Orders: all orders that are not invoiced yet (any date).
+            $this->statusFilter = '';
+            $this->dateFrom = '';
+            $this->dateTo = '';
+            $this->rememberDeskDates();
+            $this->resetDeskList();
+
+            return;
+        } elseif ($this->favorite === 'credits') {
+            // Credits: credit-memo SOs only (separate from Sales Orders).
             $this->statusFilter = '';
             $this->dateFrom = '';
             $this->dateTo = '';
@@ -456,17 +465,25 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
                     ->whereRaw("UPPER(COALESCE(invoices.status, '')) = 'VOID'");
             });
 
-        // New Orders: only real sales orders (hide Credit Memo / other doc types).
-        if ($this->favorite === 'new') {
-            $query->where('order_type', 'Sales Order');
+        // Credits side = credit docs only. Every other Sales Orders side hides them.
+        if ($this->favorite === 'credits') {
+            $query->where(function ($q) {
+                $q->where('order_type', 'Credit Memo')
+                    ->orWhere('status', 'Credit');
+            });
+        } else {
+            $query->where('order_type', '!=', 'Credit Memo')
+                ->where('status', '!=', 'Credit');
         }
 
         // Today & Yesterday also lists processed orders (paid / not paid invoices).
         // Numeric order/invoice search also includes Invoiced rows (default list hides them).
+        // Credits list keeps status=Credit rows (they are not invoices).
         $searchRaw = trim($this->search);
         $searchingDocNumber = $searchRaw !== '' && preg_match('/^[0-9]{3,}$/', $searchRaw);
         $includeInvoiced = ($this->favorite === 'today' && $this->statusFilter !== 'not_invoiced')
-            || $searchingDocNumber;
+            || $searchingDocNumber
+            || $this->favorite === 'credits';
         if (! $includeInvoiced) {
             $query->where('status', '!=', 'Invoiced')
                 ->whereNotExists(function ($q) {
@@ -524,6 +541,7 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
         $listTitle = match ($this->favorite) {
             'new' => 'Orders List (Not Invoiced)',
             'not_invoiced' => 'Orders List (Not Invoiced)',
+            'credits' => 'Credits List',
             'invoiced' => 'Invoice List',
             'month' => 'Orders List (This Month)',
             'today' => 'Orders List (Today & Yesterday)',
@@ -552,6 +570,7 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
                 'not_invoiced' => 'Not Invoiced',
                 'all' => 'All Open Orders',
                 'new' => 'New Orders',
+                'credits' => 'Credits',
                 'invoiced' => 'Invoices',
                 'month' => 'This Month',
                 'today' => 'Today & Yesterday',
@@ -716,6 +735,12 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
             DB::transaction(function () use ($id, &$repriced) {
                 $order = SalesOrder::query()->with(['lines', 'customer', 'invoice'])->lockForUpdate()->findOrFail($id);
                 abort_unless((int) $order->company_id === (int) auth()->user()->company_id, 403);
+                // Credits are not sales — never push them to Invoices.
+                if ($order->order_type === 'Credit Memo' || strcasecmp((string) $order->status, 'Credit') === 0) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'order' => 'Credits cannot be invoiced. Use Credit Memos to apply customer credit.',
+                    ]);
+                }
                 $existingInvoice = $order->relationLoaded('invoice')
                     ? $order->getRelation('invoice')
                     : $order->invoice()->first();
@@ -937,10 +962,14 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
                 <x-action-item label="Add New Order" kbd="Ctrl+N" wire:click="createNewOrder" />
                 <x-action-item label="View Selected Order" kbd="Ctrl+O" sep wire:click="viewSelected" />
                 <x-action-item label="Edit Selected Order" kbd="Ctrl+E" sep wire:click="editSelected" />
-                <x-action-item label="Create/Edit Invoice & Payment" kbd="Ctrl+I" sep wire:click="invoiceSelected" />
+                @if ($favorite !== 'credits')
+                    <x-action-item label="Create/Edit Invoice & Payment" kbd="Ctrl+I" sep wire:click="invoiceSelected" />
+                @endif
                 <x-action-item label="Delete Selected Order" sep wire:click="deleteSelected" />
                 <x-action-item label="Export Orders" sep wire:click="exportOrders" />
-                <x-action-item label="Update Not-Invoiced Orders to New Prices" sep wire:click="openRepriceModal" />
+                @if ($favorite !== 'credits')
+                    <x-action-item label="Update Not-Invoiced Orders to New Prices" sep wire:click="openRepriceModal" />
+                @endif
                 <x-action-item label="Print" kbd="Ctrl+P" sep wire:click="printSelected" />
                 <x-action-item label="Close" kbd="Ctrl+Q" sep wire:click="closeDesk" />
             </x-slot:menu>
@@ -1141,7 +1170,7 @@ new #[Layout('layouts.app'), Title('Orders')] class extends Component
                                     @if ($cardInvoice)
                                         <a href="{{ route('sales.invoices.pdf', $cardInvoice->getKey()) }}" target="_blank" rel="noopener" wire:click.stop>Inv {{ $cardInvoice->invoice_number }}</a>
                                     @endif
-                                    @if ($order->status !== 'Invoiced')
+                                    @if ($order->status !== 'Invoiced' && $order->order_type !== 'Credit Memo' && strcasecmp((string) $order->status, 'Credit') !== 0)
                                         <button type="button" wire:click.stop="invoiceOrder({{ $orderId }})" class="desk-btn desk-btn-sm">Invoice</button>
                                     @endif
                                 </div>

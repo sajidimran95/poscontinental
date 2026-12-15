@@ -398,18 +398,21 @@ trait BrowsesItemsForInquiry
                 'list_price',
                 'quantity_in_stock',
                 'allocated_qty',
+                'primary_upc',
                 'created_at',
             ]);
 
         $uoms = $this->browseUomsForRows($rows);
+        $aliases = $this->browseAliasesForRows($rows);
 
-        $mapped = $rows->map(function ($row) use ($newSince, $uoms) {
+        $mapped = $rows->map(function ($row) use ($newSince, $uoms, $aliases) {
             $created = $row->created_at ? \Illuminate\Support\Carbon::parse($row->created_at) : null;
             $id = (int) $row->id;
 
             return [
                 'id' => $id,
                 'item_code' => (string) $row->item_code,
+                'alias' => $aliases[$id] ?? '',
                 'description' => $row->description,
                 'unit_of_measure' => $uoms[$id] ?? '',
                 'list_price' => $row->list_price,
@@ -471,7 +474,7 @@ trait BrowsesItemsForInquiry
                 : collect(),
             'itemNewDays' => defined(Item::class.'::NEW_ITEM_DAYS') ? Item::NEW_ITEM_DAYS : 30,
             'oversellingOn' => true,
-            'browseSearchPlaceholder' => 'Code, UPC, or words in the description',
+            'browseSearchPlaceholder' => 'Code, UPC, alias, or words in the description',
         ];
     }
 }

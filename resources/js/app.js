@@ -1,3 +1,5 @@
+import './attendance-geo.js';
+
 /**
  * Speed: Livewire fires `morph.updated` once for EVERY element it touches (thousands per
  * update on big screens like Sales Order + item browse). Page-wide work hooked there ran

@@ -242,6 +242,15 @@
                 border-collapse: collapse;
                 font-size: 13px;
             }
+            .so-item-browse-table col.col-check { width: 2.4rem; }
+            .so-item-browse-table col.col-code { width: 7.5rem; }
+            .so-item-browse-table col.col-alias { width: 9rem; }
+            .so-item-browse-table col.col-desc { width: auto; }
+            .so-item-browse-table col.col-uom { width: 3.6rem; }
+            .so-item-browse-table col.col-price { width: 5.2rem; }
+            .so-item-browse-table col.col-qty { width: 4.4rem; }
+            .so-item-browse-table col.col-avail { width: 6.5rem; }
+            .so-item-browse-table col.col-stock { width: 6.2rem; }
             .so-item-browse-table thead th {
                 position: sticky !important;
                 top: 0 !important;
@@ -304,11 +313,15 @@
                 line-height: 1.35;
             }
             .so-item-browse-table {
-                min-width: 50rem;
+                min-width: 58rem;
             }
             .so-item-browse-table thead th {
                 overflow: hidden !important;
                 text-overflow: ellipsis !important;
+            }
+            .so-item-browse-table thead th.col-avail-head .so-browse-sort-btn span:first-child,
+            .so-item-browse-table thead th.col-stock-head .so-browse-sort-btn span:first-child {
+                overflow: visible;
             }
             .so-item-browse-table td.col-desc-cell {
                 white-space: nowrap;
@@ -846,14 +859,15 @@
                     >
                         <table class="so-item-browse-table" data-excel-grid>
                             <colgroup>
-                                <col style="width:2.1rem" />
-                                <col style="width:7.25rem" />
-                                <col />
-                                <col style="width:4.25rem" />
-                                <col style="width:5.5rem" />
-                                <col style="width:4.35rem" />
-                                <col style="width:5.75rem" />
-                                <col style="width:5.5rem" />
+                                <col class="col-check" />
+                                <col class="col-code" />
+                                <col class="col-alias" />
+                                <col class="col-desc" />
+                                <col class="col-uom" />
+                                <col class="col-price" />
+                                <col class="col-qty" />
+                                <col class="col-avail" />
+                                <col class="col-stock" />
                             </colgroup>
                             <thead>
                                 @php
@@ -889,14 +903,15 @@
                                             <span>Item Code</span><span class="so-browse-sort-ico">{!! $bsIco('item_code') !!}</span>
                                         </button>
                                     </th>
+                                    <th scope="col" title="Alternate UPC / price alias codes">Alias</th>
                                     <th scope="col" @class(['is-sorted' => $bsField === 'description'])>
                                         <button type="button" class="so-browse-sort-btn" wire:click="sortBrowseBy('description')" title="Sort by Item Description">
-                                            <span>Item Description</span><span class="so-browse-sort-ico">{!! $bsIco('description') !!}</span>
+                                            <span>Description</span><span class="so-browse-sort-ico">{!! $bsIco('description') !!}</span>
                                         </button>
                                     </th>
                                     <th scope="col" @class(['is-sorted' => $bsField === 'unit_of_measure'])>
                                         <button type="button" class="so-browse-sort-btn" wire:click="sortBrowseBy('unit_of_measure')" title="Sort by U of M">
-                                            <span>U of M</span><span class="so-browse-sort-ico">{!! $bsIco('unit_of_measure') !!}</span>
+                                            <span>UOM</span><span class="so-browse-sort-ico">{!! $bsIco('unit_of_measure') !!}</span>
                                         </button>
                                     </th>
                                     <th scope="col" @class(['is-num', 'is-sorted' => $bsField === 'list_price'])>
@@ -905,14 +920,14 @@
                                         </button>
                                     </th>
                                     <th scope="col" class="is-num" title="Quantity to add">Qty</th>
-                                    <th scope="col" @class(['is-num', 'is-sorted' => $bsField === 'available'])>
+                                    <th scope="col" class="col-avail-head" @class(['is-num', 'is-sorted' => $bsField === 'available'])>
                                         <button type="button" class="so-browse-sort-btn" wire:click="sortBrowseBy('available')" title="Sort by Available Qty">
-                                            <span>Available Qty</span><span class="so-browse-sort-ico">{!! $bsIco('available') !!}</span>
+                                            <span>Avail</span><span class="so-browse-sort-ico">{!! $bsIco('available') !!}</span>
                                         </button>
                                     </th>
-                                    <th scope="col" @class(['is-num', 'is-sorted' => $bsField === 'quantity_in_stock'])>
+                                    <th scope="col" class="col-stock-head" @class(['is-num', 'is-sorted' => $bsField === 'quantity_in_stock'])>
                                         <button type="button" class="so-browse-sort-btn" wire:click="sortBrowseBy('quantity_in_stock')" title="Sort by Qty in Stock">
-                                            <span>Qty in Stock</span><span class="so-browse-sort-ico">{!! $bsIco('quantity_in_stock') !!}</span>
+                                            <span>Stock</span><span class="so-browse-sort-ico">{!! $bsIco('quantity_in_stock') !!}</span>
                                         </button>
                                     </th>
                                 </tr>
@@ -942,6 +957,7 @@
                                             />
                                         </td>
                                         <td class="font-mono" data-excel-value="{{ $bi['item_code'] }}">{{ $bi['item_code'] }}</td>
+                                        <td class="font-mono" title="{{ $bi['alias'] ?? '' }}">{{ ($bi['alias'] ?? '') !== '' ? $bi['alias'] : '—' }}</td>
                                         <td class="col-desc-cell" title="{{ $bi['description'] }}">
                                             <span class="item-desc-text">{{ $bi['description'] }}</span>
                                         </td>
@@ -1120,7 +1136,7 @@
                                 x-on:input="scheduleSearch()"
                                 x-on:keydown.enter.prevent="clearTimeout(timer); $wire.set('browseSearch', $el.value);"
                                 class="so-input so-item-browse-search-bottom"
-                                placeholder="{{ $browseSearchPlaceholder ?? 'Code, UPC, or words in the description' }}"
+                                placeholder="{{ $browseSearchPlaceholder ?? 'Code, UPC, alias, or words in the description' }}"
                                 aria-label="Scan or search items"
                                 id="so-browse-search"
                                 data-pos-search

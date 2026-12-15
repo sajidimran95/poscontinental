@@ -339,6 +339,7 @@
                                 ['Purchases Report by Item', 'reports.purchases-by-item'],
                                 ['Price List', 'reports.price-list'],
                                 ['MSA Report', 'reports.msa'],
+                                ['Attendance Report', 'attendance.report'],
                             ],
                         ];
                     @endphp
@@ -558,6 +559,8 @@
                     'reports.purchases-by-item' => 'Purchases Report by Item',
                     'reports.price-list' => 'Price List',
                     'reports.msa' => 'MSA Report',
+                    'attendance.clock' => 'Time Clock',
+                    'attendance.report' => 'Attendance Report',
                     'inventory.bulk-pricing' => 'Bulk Pricing',
                     'inventory.stamp-inventory' => 'Stamp Inventory',
                     'inquiries.stock-status' => 'Stock Status',

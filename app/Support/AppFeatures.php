@@ -232,6 +232,16 @@ class AppFeatures
                 'group' => 'Reports',
                 'routes' => ['reports.msa', 'reports.msa.file'],
             ],
+            'attendance.clock' => [
+                'label' => 'Time Clock',
+                'group' => 'Attendance',
+                'routes' => ['attendance.clock'],
+            ],
+            'attendance.report' => [
+                'label' => 'Attendance Report',
+                'group' => 'Attendance',
+                'routes' => ['attendance.report'],
+            ],
             'team.chat' => [
                 'label' => 'Team Chat',
                 'group' => 'Team chat',
@@ -557,6 +567,10 @@ class AppFeatures
                 ['label' => 'Purchases Report by Item', 'feature' => 'reports.purchases'],
                 ['label' => 'Price List', 'feature' => 'reports.price_list'],
                 ['label' => 'MSA Report', 'feature' => 'reports.msa'],
+                ['label' => 'Attendance Report', 'feature' => 'attendance.report'],
+            ],
+            'Attendance' => [
+                ['label' => 'Time Clock', 'feature' => 'attendance.clock'],
             ],
         ];
     }
@@ -736,6 +750,8 @@ class AppFeatures
             'team.chat_manage',
             'delivery.manage',
             'delivery.driver',
+            // Attendance report: off until granted on the user/role. Time Clock is open to everyone.
+            'attendance.report',
         ];
     }
 

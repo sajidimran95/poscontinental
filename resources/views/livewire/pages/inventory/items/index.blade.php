@@ -280,6 +280,9 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
 
         $pageIds = $scroll['rows']->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
         $bootIds = array_values(array_unique(array_filter(array_map('intval', $this->selectedIds))));
+        $aliasByItem = in_array('alias', $visibleKeys, true)
+            ? $this->upcAndAliasForItemIds($pageIds)
+            : [];
 
         return [
             'items' => $scroll['rows'],
@@ -307,6 +310,7 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
             'itemColumnCatalog' => $catalog,
             'visibleColumnKeys' => $visibleKeys,
             'columnColspan' => count($visibleKeys) + 1,
+            'aliasByItem' => $aliasByItem,
             'priceHistoryItem' => $priceHistoryItem,
             'priceHistoryRows' => $priceHistoryRows,
         ];
@@ -744,6 +748,7 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
             'can_sell' => ['label' => 'Can Sell', 'type' => 'can_sell'],
             'is_inactive' => ['label' => 'Inactive', 'type' => 'inactive'],
             'primary_upc' => ['label' => 'UPC', 'type' => 'text'],
+            'alias' => ['label' => 'Alias', 'type' => 'alias'],
             'manufacturer' => ['label' => 'Manufacturer', 'type' => 'text'],
             'msa_reporting' => ['label' => 'MSA Reporting', 'type' => 'bool'],
             'state_reporting' => ['label' => 'State Reporting', 'type' => 'bool'],
@@ -761,6 +766,8 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
                 'is_new' => 'created_at',
                 // Accessor only — not a real DB column.
                 'available_quantity' => ['raw' => '(COALESCE(items.quantity_in_stock,0) - COALESCE(items.allocated_qty,0))'],
+                // Computed from item_upcs / item_prices — sort by primary UPC as a stand-in.
+                'alias' => 'primary_upc',
                 'department' => ['relation' => 'department', 'column' => 'name'],
                 'category' => ['relation' => 'category', 'column' => 'name'],
                 'subcategory' => ['relation' => 'subcategory', 'column' => 'name'],
@@ -776,6 +783,7 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
     {
         return [
             'item_code',
+            'alias',
             'is_new',
             'description',
             'item_type',
@@ -833,6 +841,12 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
             $at = $at === false ? array_search('item_code', $keys, true) : $at;
             $insert = $at === false ? 1 : $at + 1;
             array_splice($keys, $insert, 0, ['item_type']);
+            $this->storeVisibleColumns($keys);
+        }
+        if (! in_array('alias', $keys, true) && isset($this->itemListColumnCatalog()['alias'])) {
+            $at = array_search('item_code', $keys, true);
+            $insert = $at === false ? 1 : $at + 1;
+            array_splice($keys, $insert, 0, ['alias']);
             $this->storeVisibleColumns($keys);
         }
 
@@ -1820,6 +1834,9 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
      *
      * @return array<int, array{upc:string, alias:string}>
      */
+    /**
+     * @return array<int, array{upc:string, alias:string}>
+     */
     protected function exportUpcAndAliasByItem(int $companyId): array
     {
         $byItem = [];
@@ -1872,6 +1889,80 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
 
         $out = [];
         foreach ($byItem as $id => $row) {
+            $others = array_values($row['others']);
+            $upc = $row['primary'];
+            if ($upc === '' && $others !== []) {
+                $upc = array_shift($others);
+            }
+            $out[$id] = [
+                'upc' => $upc,
+                'alias' => implode(', ', $others),
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param  list<int>  $itemIds
+     * @return array<int, array{upc:string, alias:string}>
+     */
+    protected function upcAndAliasForItemIds(array $itemIds): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $itemIds))));
+        if ($ids === []) {
+            return [];
+        }
+
+        $byItem = [];
+
+        $primaries = DB::table('items')
+            ->whereIn('id', $ids)
+            ->whereRaw("TRIM(IFNULL(primary_upc, '')) <> ''")
+            ->get(['id', 'primary_upc']);
+
+        foreach ($primaries as $row) {
+            $byItem[(int) $row->id] = ['primary' => trim((string) $row->primary_upc), 'others' => []];
+        }
+
+        $upcRows = DB::table('item_upcs')
+            ->whereIn('item_id', $ids)
+            ->whereRaw("TRIM(IFNULL(upc, '')) <> ''")
+            ->orderByDesc('is_primary')
+            ->orderBy('sort_order')
+            ->get(['item_id', 'upc']);
+
+        foreach ($upcRows as $row) {
+            $id = (int) $row->item_id;
+            $code = trim((string) $row->upc);
+            if ($code === '') {
+                continue;
+            }
+            $byItem[$id] ??= ['primary' => '', 'others' => []];
+            if ($byItem[$id]['primary'] === '') {
+                $byItem[$id]['primary'] = $code;
+            } elseif (strcasecmp($byItem[$id]['primary'], $code) !== 0) {
+                $byItem[$id]['others'][$code] = $code;
+            }
+        }
+
+        $aliasRows = DB::table('item_prices')
+            ->whereIn('item_id', $ids)
+            ->whereRaw("TRIM(IFNULL(alias_code, '')) <> ''")
+            ->get(['item_id', 'alias_code']);
+
+        foreach ($aliasRows as $row) {
+            $id = (int) $row->item_id;
+            $code = trim((string) $row->alias_code);
+            $byItem[$id] ??= ['primary' => '', 'others' => []];
+            if ($code !== '' && strcasecmp($byItem[$id]['primary'], $code) !== 0) {
+                $byItem[$id]['others'][$code] = $code;
+            }
+        }
+
+        $out = [];
+        foreach ($ids as $id) {
+            $row = $byItem[$id] ?? ['primary' => '', 'others' => []];
             $others = array_values($row['others']);
             $upc = $row['primary'];
             if ($upc === '' && $others !== []) {
@@ -2170,9 +2261,9 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
                                 value="{{ $search }}"
                                 x-on:input.debounce.300ms="$wire.set('search', $el.value)"
                                 x-on:keydown.enter.prevent="$wire.scanFindItem($el.value)"
-                                placeholder="Code, UPC, or words in the description"
+                                placeholder="Code, UPC, alias, or words in the description"
                                 class="items-sku-input"
-                                aria-label="Search items by code, UPC, or description (any case, any word order)"
+                                aria-label="Search items by code, UPC, alias, or description"
                                 autocomplete="off"
                             />
                             <button
@@ -2310,6 +2401,13 @@ new #[Layout('layouts.app'), Title('Items')] class extends Component
                                         @if ($colKey === 'item_code')
                                             <td class="desk-num" data-excel-value="{{ $item->item_code }}">
                                                 <a href="{{ route('inventory.items.edit', $item) }}" wire:navigate wire:click.stop>{{ $item->item_code }}</a>
+                                            </td>
+                                        @elseif ($colKey === 'alias')
+                                            @php
+                                                $aliasText = trim((string) (($aliasByItem[(int) $item->id]['alias'] ?? '')));
+                                            @endphp
+                                            <td class="font-mono" title="{{ $aliasText }}" data-excel-value="{{ $aliasText }}">
+                                                {{ $aliasText !== '' ? $aliasText : '—' }}
                                             </td>
                                         @elseif ($colKey === 'is_new')
                                             <td class="text-center">

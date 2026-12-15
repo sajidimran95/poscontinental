@@ -71,7 +71,10 @@
     <td class="desk-money">${{ number_format($order->total, 2) }}</td>
 @elseif ($colKey === 'invoice_action')
     <td wire:click.stop>
-        @if ($order->status !== 'Invoiced' && ! $rowInvoice)
+        @php
+            $isCreditDoc = $order->order_type === 'Credit Memo' || strcasecmp((string) $order->status, 'Credit') === 0;
+        @endphp
+        @if ($order->status !== 'Invoiced' && ! $rowInvoice && ! $isCreditDoc)
             <button type="button" wire:click="invoiceOrder({{ $orderId }})" class="desk-btn desk-btn-sm">Invoice</button>
         @endif
     </td>

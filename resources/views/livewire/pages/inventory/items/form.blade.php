@@ -247,9 +247,28 @@ new #[Layout('layouts.app'), Title('Item')] class extends Component
             $this->last_count_date = optional($item->last_count_date)?->format('Y-m-d');
 
             $this->upcs = $item->upcs->map(fn (ItemUpc $u) => [
-                'upc' => $u->upc,
+                'upc' => (string) ($u->upc ?? ''),
                 'is_primary' => (bool) $u->is_primary,
-            ])->all();
+            ])->values()->all();
+
+            // Ensure exactly one Primary is selected (imports sometimes leave all unchecked).
+            if ($this->upcs !== [] && ! collect($this->upcs)->contains(fn ($r) => ! empty($r['is_primary']))) {
+                $match = trim((string) $this->primary_upc);
+                $picked = false;
+                foreach ($this->upcs as $i => $row) {
+                    if ($match !== '' && strcasecmp(trim((string) $row['upc']), $match) === 0) {
+                        $this->upcs[$i]['is_primary'] = true;
+                        $picked = true;
+                        break;
+                    }
+                }
+                if (! $picked) {
+                    $this->upcs[0]['is_primary'] = true;
+                    if ($match === '' && trim((string) ($this->upcs[0]['upc'] ?? '')) !== '') {
+                        $this->primary_upc = (string) $this->upcs[0]['upc'];
+                    }
+                }
+            }
 
             $this->prices = $item->prices->map(fn (ItemPrice $p) => [
                 'uom' => $p->uom ?? '',
@@ -1784,32 +1803,37 @@ new #[Layout('layouts.app'), Title('Item')] class extends Component
                             </thead>
                             <tbody>
                                 @foreach ($upcs as $i => $row)
+                                    @php $isPrimary = ! empty($row['is_primary']); @endphp
                                     <tr>
                                         <td class="text-center">
-                                            <input type="radio" name="primary_upc_radio" wire:click="setPrimaryUpc({{ $i }})" @checked($row['is_primary'] ?? false) aria-label="Primary UPC {{ $i + 1 }}" />
+                                            <input type="radio" name="primary_upc_radio" wire:click="setPrimaryUpc({{ $i }})" @checked($isPrimary) aria-label="Primary UPC {{ $i + 1 }}" />
                                         </td>
                                         <td class="item-upc-row-cell">
-                                            <div class="so-scan-bar item-upc-row-scan" role="search">
-                                                <button
-                                                    type="button"
-                                                    wire:click="focusUpcRowScan({{ $i }})"
-                                                    class="so-scan-btn"
-                                                    title="Scan into this UPC row"
-                                                >
-                                                    <svg class="so-scan-ico" viewBox="0 0 20 16" fill="none" aria-hidden="true">
-                                                        <path d="M1 1h3v14H1V1zm5 0h1.2v14H6V1zm2.5 0h2v14h-2V1zm3.5 0h1.2v14H12V1zm2.5 0h1.5v14H14.5V1zm2.8 0H19v14h-1.7V1z" fill="currentColor"/>
-                                                    </svg>
-                                                    <span>Scan</span>
-                                                </button>
-                                                <input
-                                                    id="item-upc-row-{{ $i }}"
-                                                    type="text"
-                                                    wire:model="upcs.{{ $i }}.upc"
-                                                    wire:keydown.enter.prevent="applyUpcScanToRow({{ $i }}, $event.target.value)"
-                                                    class="so-input font-mono item-cell-ctl @error('upcs.'.$i.'.upc') is-invalid @enderror"
-                                                    placeholder="Scan or type UPC…"
-                                                    autocomplete="off"
-                                                />
+                                            <div class="item-upc-row-wrap">
+                                                <span @class(['item-upc-kind', 'is-primary' => $isPrimary])>{{ $isPrimary ? 'Primary' : 'Alias' }}</span>
+                                                <div class="so-scan-bar item-upc-row-scan" role="search">
+                                                    <button
+                                                        type="button"
+                                                        wire:click="focusUpcRowScan({{ $i }})"
+                                                        class="so-scan-btn"
+                                                        title="Scan into this UPC row"
+                                                    >
+                                                        <svg class="so-scan-ico" viewBox="0 0 20 16" fill="none" aria-hidden="true">
+                                                            <path d="M1 1h3v14H1V1zm5 0h1.2v14H6V1zm2.5 0h2v14h-2V1zm3.5 0h1.2v14H12V1zm2.5 0h1.5v14H14.5V1zm2.8 0H19v14h-1.7V1z" fill="currentColor"/>
+                                                        </svg>
+                                                        <span>Scan</span>
+                                                    </button>
+                                                    <input
+                                                        id="item-upc-row-{{ $i }}"
+                                                        type="text"
+                                                        wire:model.live="upcs.{{ $i }}.upc"
+                                                        wire:keydown.enter.prevent="applyUpcScanToRow({{ $i }}, $event.target.value)"
+                                                        class="so-input font-mono item-cell-ctl item-upc-input @error('upcs.'.$i.'.upc') is-invalid @enderror"
+                                                        placeholder="Scan or type UPC / alias…"
+                                                        autocomplete="off"
+                                                        spellcheck="false"
+                                                    />
+                                                </div>
                                             </div>
                                             @error('upcs.'.$i.'.upc') <p class="so-field-error" role="alert">{{ $message }}</p> @enderror
                                         </td>

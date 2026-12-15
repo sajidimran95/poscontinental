@@ -73,6 +73,9 @@
             ],
         ],
     ];
+
+    // Time Clock is available to every signed-in user.
+    $canClock = Route::has('attendance.clock');
 @endphp
 
 <x-app-layout>
@@ -157,6 +160,12 @@
                 </section>
             @endforeach
         </div>
+
+        @if ($canClock)
+            <div class="home-att-bar">
+                <livewire:attendance-home-clock />
+            </div>
+        @endif
 
         <aside class="home-chief-alert" role="status">
             <span class="home-chief-alert-ico" aria-hidden="true">

@@ -55,12 +55,23 @@ final class ItemSearch
 
             if ($eloquent) {
                 $w->orWhereHas('upcs', fn ($upc) => $upc->whereRaw('LOWER(upc) LIKE LOWER(?)', [$prefix]));
+                $w->orWhereHas('prices', function ($p) use ($prefix) {
+                    $p->whereRaw("TRIM(IFNULL(alias_code, '')) <> ''")
+                        ->whereRaw('LOWER(alias_code) LIKE LOWER(?)', [$prefix]);
+                });
             } else {
                 $w->orWhereExists(function ($sub) use ($prefix, $table) {
                     $sub->selectRaw('1')
                         ->from('item_upcs')
                         ->whereColumn('item_upcs.item_id', $table.'.id')
                         ->whereRaw('LOWER(item_upcs.upc) LIKE LOWER(?)', [$prefix]);
+                });
+                $w->orWhereExists(function ($sub) use ($prefix, $table) {
+                    $sub->selectRaw('1')
+                        ->from('item_prices')
+                        ->whereColumn('item_prices.item_id', $table.'.id')
+                        ->whereRaw("TRIM(IFNULL(item_prices.alias_code, '')) <> ''")
+                        ->whereRaw('LOWER(item_prices.alias_code) LIKE LOWER(?)', [$prefix]);
                 });
             }
         };

@@ -305,6 +305,10 @@ Route::middleware(['auth', 'feature'])->group(function () {
     Route::get('reports/price-list/print', [DocumentPdfController::class, 'priceList'])
         ->name('reports.price-list.print');
 
+    // Employee time clock + attendance report (ported from JAPS POS)
+    Volt::route('attendance/clock', 'pages.attendance.clock')->name('attendance.clock');
+    Volt::route('attendance/report', 'pages.attendance.report')->name('attendance.report');
+
     // Delivery management (add-on; does not replace /sale/delivery)
     Volt::route('deliveries', 'pages.delivery.driver')->name('deliveries.driver');
     Volt::route('deliveries/assign', 'pages.delivery.assign')->name('deliveries.assign');

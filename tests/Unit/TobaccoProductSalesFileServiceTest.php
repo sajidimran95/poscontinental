@@ -277,6 +277,46 @@ class TobaccoProductSalesFileServiceTest extends TestCase
         $this->assertNull(collect(preg_split("/\r\n|\n/", $file))->first(fn ($line) => str_starts_with($line, 'PUR')));
     }
 
+    public function test_void_invoice_is_excluded_from_tob_file(): void
+    {
+        $item = new Item([
+            'item_code' => 'VOID1',
+            'primary_upc' => '028200304018',
+            'description' => 'BASIC RED 100 BOX',
+            'tobacco_product_type' => 'cigarettes',
+            'msa_reporting' => true,
+        ]);
+        $item->id = 99;
+        $item->setRelation('category', new Category(['name' => 'MI Cigarettes']));
+
+        $line = new SalesOrderLine(['qty_ordered' => 5, 'qty_shipped' => 5, 'price' => 70, 'discount' => 0]);
+        $line->setRelation('item', $item);
+        $order = new SalesOrder(['status' => 'Invoiced']);
+        $order->setRelation('lines', collect([$line]));
+
+        $invoice = new Invoice(['invoice_date' => '2026-08-12', 'status' => 'VOID']);
+        $invoice->setRelation('salesOrder', $order);
+        $invoice->setRelation('customer', new Customer([
+            'customer_id' => '1339',
+            'company_name' => 'MC OIL INC',
+            'address' => '1 MAIN',
+            'city' => 'DETROIT',
+            'state' => 'MI',
+            'zip_code' => '48201',
+        ]));
+
+        $file = app(TobaccoProductSalesFileService::class)->build(
+            $this->company(['msa_distributor_id' => '17000299']),
+            '2026-08-09',
+            '2026-08-15',
+            collect([$invoice]),
+            'all'
+        );
+
+        $this->assertNull(collect(preg_split("/\r\n|\n/", $file))->first(fn ($line) => str_starts_with($line, 'BID')));
+        $this->assertNull(collect(preg_split("/\r\n|\n/", $file))->first(fn ($line) => str_starts_with($line, 'PUR')));
+    }
+
     public function test_short_customer_phone_is_blank_not_zero_padded(): void
     {
         $item = new Item([

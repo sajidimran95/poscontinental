@@ -372,10 +372,21 @@ class TobaccoProductSalesFileService
 
     protected function invoiceLines(Invoice $invoice): Collection
     {
+        // Void / cancelled invoices must not appear on MSA (same idea as Velocity).
+        if ($invoice->isVoid()) {
+            return collect();
+        }
+
         $order = $invoice->salesOrder;
         if (! $order) {
             return collect();
         }
+
+        $soStatus = strtoupper(trim((string) ($order->status ?? '')));
+        if (in_array($soStatus, ['VOID', 'VOIDED', 'CANCELLED', 'CANCELED'], true)) {
+            return collect();
+        }
+
         if (! $order->relationLoaded('lines')) {
             $order->load(['lines.item.category', 'lines.item.subcategory']);
         }

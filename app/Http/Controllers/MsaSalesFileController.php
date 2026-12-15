@@ -47,6 +47,7 @@ class MsaSalesFileController extends Controller
                 'salesOrder.lines.item.subcategory',
             ])
             ->where('company_id', (int) $user->company_id)
+            ->notVoid()
             ->whereDate('invoice_date', '>=', $start)
             ->whereDate('invoice_date', '<=', $end)
             ->orderBy('invoice_date')

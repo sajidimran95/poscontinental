@@ -107,7 +107,18 @@ class Invoice extends Model
 
     public function isVoid(): bool
     {
-        return strtoupper(trim((string) $this->status)) === 'VOID';
+        return in_array(strtoupper(trim((string) $this->status)), ['VOID', 'VOIDED', 'CANCELLED', 'CANCELED'], true);
+    }
+
+    /**
+     * Invoices that still count for sales / MSA (excludes void & cancelled).
+     *
+     * @param  \Illuminate\Database\Eloquent\Builder<\App\Models\Invoice>  $query
+     * @return \Illuminate\Database\Eloquent\Builder<\App\Models\Invoice>
+     */
+    public function scopeNotVoid($query)
+    {
+        return $query->whereRaw("UPPER(COALESCE(status, '')) NOT IN ('VOID', 'VOIDED', 'CANCELLED', 'CANCELED')");
     }
 
     public function getTotalPaymentsAttribute(): float

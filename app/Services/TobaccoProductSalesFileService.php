@@ -68,22 +68,18 @@ class TobaccoProductSalesFileService
         $periodYmd = $this->ymd($periodEnd) ?: now()->format('Ymd');
         $fileYmd = now()->format('Ymd');
         $license = $this->licenseDigits($company, $product);
-        $items = $this->collectItemsFromInvoices($invoices, $product);
         $customers = $this->collectCustomerSalesFromInvoices($invoices, $product);
+        $bidMap = $this->collectBidMap($invoices, $product);
 
         $lines = [];
         $lines[] = $this->hid($company, $license, $periodYmd, $fileYmd);
 
-        $itemIndex = [];
         $companyState = $this->companyLocation($company)['state'];
-        $totalOnHand = 0;
-        foreach ($items as $itemId => $meta) {
-            $code14 = $this->itemCode14($meta['item']);
-            $itemIndex[(int) $itemId] = $code14;
-            $onHand = $this->onHandQty($meta['item']);
-            $totalOnHand += $onHand;
-            $lines[] = $this->bid($code14, $meta['item'], $companyState, $onHand);
-        }
+
+        // SID/PUR are built first; BID is written afterwards only for the product
+        // codes actually used on a PUR (MSA S2013), one BID per code (MSA F2007).
+        $sidPurLines = [];
+        $usedCodes = [];
 
         $purCount = 0;
         $totalQty = 0;
@@ -94,7 +90,8 @@ class TobaccoProductSalesFileService
         foreach ($this->sidOrder($customers) as $bucket) {
             $sidCount++;
             [$custNo, $shipNo, $extNo] = $this->uniqueSidKeys($bucket['customer'], $sidCount, $usedSid);
-            $lines[] = $this->sid($custNo, $shipNo, $extNo, $bucket['customer'], $company);
+            $sidLine = $this->sid($custNo, $shipNo, $extNo, $bucket['customer'], $company);
+            $customerPurLines = [];
 
             // One PUR per customer + product code + date (MSA rejects duplicate keys).
             // MSA is sales-only: returns reduce that customer's in-period sales (FIFO);
@@ -103,7 +100,7 @@ class TobaccoProductSalesFileService
             foreach ($bucket['lines'] as $sale) {
                 /** @var Item $item */
                 $item = $sale['item'];
-                $code14 = $itemIndex[(int) $item->id] ?? $this->itemCode14($item);
+                $code14 = $this->itemCode14($item);
                 $key = $code14.'|'.$sale['date'];
                 if (! isset($grouped[$key])) {
                     $grouped[$key] = ['code' => $code14, 'date' => $sale['date'], 'qty' => 0.0, 'amount' => 0.0];
@@ -154,16 +151,42 @@ class TobaccoProductSalesFileService
                     continue;
                 }
                 $cents = max(0, (int) round($sale['amount'] * 100));
-                $lines[] = $this->pur($custNo, $shipNo, $extNo, $sale['code'], $sale['date'], $qtyInt, $cents, 0);
+                $customerPurLines[] = $this->pur($custNo, $shipNo, $extNo, $sale['code'], $sale['date'], $qtyInt, $cents, 0);
+                $usedCodes[$sale['code']] = true;
                 $purCount++;
                 $totalQty += $qtyInt;
             }
+
+            // A store with no remaining sales (returns only) gets no SID either.
+            if ($customerPurLines === []) {
+                $sidCount--;
+                continue;
+            }
+            $sidPurLines[] = $sidLine;
+            array_push($sidPurLines, ...$customerPurLines);
         }
+
+        // BID: exactly one record per product code that appears on a PUR.
+        ksort($usedCodes, SORT_STRING);
+        $bidCount = 0;
+        $totalOnHand = 0;
+        foreach (array_keys($usedCodes) as $code14) {
+            $code14 = (string) $code14;
+            $meta = $bidMap[$code14] ?? null;
+            if (! $meta) {
+                continue;
+            }
+            $totalOnHand += $meta['onHand'];
+            $lines[] = $this->bid($code14, $meta['item'], $companyState, $meta['onHand']);
+            $bidCount++;
+        }
+
+        array_push($lines, ...$sidPurLines);
 
         $lines[] = $this->tot(
             $license,
             $periodYmd,
-            $items->count(),
+            $bidCount,
             $sidCount,
             $purCount,
             $totalQty,
@@ -282,6 +305,40 @@ class TobaccoProductSalesFileService
         }
 
         return $this->numDigits($digits, 8);
+    }
+
+    /**
+     * Every reportable item in the period keyed by its 14-digit product code.
+     * Items that normalise to the same code share one BID (on-hand summed).
+     *
+     * @return array<string, array{item: Item, onHand: int}>
+     */
+    protected function collectBidMap(Collection $invoices, string $product): array
+    {
+        $map = [];
+        $seen = [];
+
+        foreach ($invoices as $invoice) {
+            foreach ($this->invoiceLines($invoice) as $line) {
+                $item = $line->item ?? null;
+                if (! $item || ! $this->itemMatchesFileProduct($item, $product)) {
+                    continue;
+                }
+                $id = (int) $item->id;
+                if (isset($seen[$id])) {
+                    continue;
+                }
+                $seen[$id] = true;
+
+                $code14 = $this->itemCode14($item);
+                if (! isset($map[$code14])) {
+                    $map[$code14] = ['item' => $item, 'onHand' => 0];
+                }
+                $map[$code14]['onHand'] += $this->onHandQty($item);
+            }
+        }
+
+        return $map;
     }
 
     /**
@@ -514,17 +571,104 @@ class TobaccoProductSalesFileService
      * 14-digit numeric product code from Primary UPC, else item code, else id.
      * Approved BID/PUR product identity is this UPC — not a sequential 1,2,3 key.
      */
+    /** @var array<int, string> item id => 14-digit code */
+    protected array $code14Cache = [];
+
     protected function itemCode14(Item $item): string
     {
-        $raw = preg_replace('/\D+/', '', (string) ($item->primary_upc ?: '')) ?: '';
-        if ($raw === '') {
-            $raw = preg_replace('/\D+/', '', (string) ($item->item_code ?: '')) ?: '';
-        }
-        if ($raw === '') {
-            $raw = (string) $item->id;
+        $id = (int) $item->id;
+        if (isset($this->code14Cache[$id])) {
+            return $this->code14Cache[$id];
         }
 
-        return $this->numDigits($raw, 14);
+        // 1) Primary UPC, if it is a real barcode (UPC-A, UPC-E or GTIN).
+        $upc = $this->validUpc((string) ($item->primary_upc ?? ''));
+
+        // 2) Primary missing/short → first real 12-digit barcode among the item's aliases.
+        if ($upc === null) {
+            $aliases = $item->relationLoaded('upcs')
+                ? $item->upcs
+                : $item->upcs()->get(['upc', 'is_primary', 'sort_order']);
+            foreach ($aliases as $alias) {
+                $upc = $this->validUpc((string) $alias->upc);
+                if ($upc !== null) {
+                    break;
+                }
+            }
+        }
+
+        // 3) No barcode anywhere → old behaviour (digits of primary UPC / item code / id).
+        if ($upc === null) {
+            $upc = preg_replace('/\D+/', '', (string) ($item->primary_upc ?: '')) ?: '';
+            if ($upc === '') {
+                $upc = preg_replace('/\D+/', '', (string) ($item->item_code ?: '')) ?: '';
+            }
+            if ($upc === '') {
+                $upc = (string) $item->id;
+            }
+        }
+
+        return $this->code14Cache[$id] = $this->numDigits($upc, 14);
+    }
+
+    /**
+     * A usable product barcode, normalised: 12-digit UPC-A with a correct check digit
+     * (11 digits = UPC-A missing its leading 0), 8-digit UPC-E expanded to UPC-A,
+     * or a 13/14-digit EAN/GTIN. Anything else (vendor codes, short numbers) → null.
+     */
+    protected function validUpc(string $value): ?string
+    {
+        $d = preg_replace('/\D+/', '', $value) ?: '';
+
+        return match (strlen($d)) {
+            8 => $this->upcEToUpcA($d),
+            11 => $this->upcCheckOk('0'.$d) ? '0'.$d : null,
+            12 => $this->upcCheckOk($d) ? $d : null,
+            13, 14 => $d,
+            default => null,
+        };
+    }
+
+    protected function upcCheckOk(string $upc12): bool
+    {
+        $sum = 0;
+        for ($i = 0; $i < 11; $i++) {
+            $sum += (int) $upc12[$i] * ($i % 2 === 0 ? 3 : 1);
+        }
+
+        return (10 - ($sum % 10)) % 10 === (int) $upc12[11];
+    }
+
+    /**
+     * Expand an 8-digit UPC-E (number system 0/1 + 6 digits + check) to 12-digit UPC-A.
+     * Returns null when the value is not a valid UPC-E, so other codes stay unchanged.
+     */
+    protected function upcEToUpcA(string $digits): ?string
+    {
+        if (! preg_match('/^[01]\d{7}$/', $digits)) {
+            return null;
+        }
+
+        $ns = $digits[0];
+        $d = substr($digits, 1, 6);
+        $check = $digits[7];
+        $last = (int) $d[5];
+
+        $body = match (true) {
+            $last <= 2 => $d[0].$d[1].$d[5].'0000'.$d[2].$d[3].$d[4],
+            $last === 3 => $d[0].$d[1].$d[2].'00000'.$d[3].$d[4],
+            $last === 4 => $d[0].$d[1].$d[2].$d[3].'00000'.$d[4],
+            default => $d[0].$d[1].$d[2].$d[3].$d[4].'0000'.$d[5],
+        };
+        $upcA11 = $ns.$body;
+
+        $sum = 0;
+        for ($i = 0; $i < 11; $i++) {
+            $sum += (int) $upcA11[$i] * ($i % 2 === 0 ? 3 : 1);
+        }
+        $calc = (10 - ($sum % 10)) % 10;
+
+        return (string) $calc === $check ? $upcA11.$check : null;
     }
 
     /**

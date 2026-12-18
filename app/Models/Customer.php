@@ -200,6 +200,11 @@ class Customer extends Model implements AuthenticatableContract
         return $this->hasMany(SalesOrder::class);
     }
 
+    public function invoices(): HasMany
+    {
+        return $this->hasMany(Invoice::class);
+    }
+
     /**
      * Default cash / counter customer for POS desk (one per company).
      *

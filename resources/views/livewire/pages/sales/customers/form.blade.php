@@ -8,6 +8,7 @@ use App\Models\CustomerGroup;
 use App\Models\CustomerLookupOption;
 use App\Models\CustomerShippingAddress;
 use App\Models\DiscountSchedule;
+use App\Models\Invoice;
 use App\Models\PaymentTerm;
 use App\Models\PriceLevel;
 use App\Models\PurchaseLimitSchedule;
@@ -252,6 +253,8 @@ new #[Layout('layouts.app'), Title('Customer')] class extends Component
         $companyId = auth()->user()->company_id;
 
         $openCreditBalance = 0.0;
+        $customerInvoices = collect();
+        $invoiceSummary = ['count' => 0, 'billed' => 0.0, 'due' => 0.0];
         if ($this->customer?->exists) {
             $openCreditBalance = (float) CreditMemo::query()
                 ->where('company_id', $companyId)
@@ -259,6 +262,38 @@ new #[Layout('layouts.app'), Title('Customer')] class extends Component
                 ->where('status', 'Open')
                 ->get()
                 ->sum(fn (CreditMemo $m) => $m->remaining_amount);
+
+            if ($this->activeTab === 'invoices') {
+                $customerInvoices = Invoice::query()
+                    ->where('company_id', $companyId)
+                    ->where('customer_id', $this->customer->id)
+                    ->with(['salesOrder:id,order_number', 'voidedSalesOrder:id,order_number'])
+                    ->withSum('payments as payments_sum_amount', 'amount')
+                    ->withSum('credits as credits_sum_amount', 'amount')
+                    ->orderByDesc('invoice_date')
+                    ->orderByDesc('id')
+                    ->limit(1000)
+                    ->get();
+
+                $live = $customerInvoices->filter(fn (Invoice $inv) => ! $inv->isVoid());
+                $invoiceSummary = [
+                    'count' => $customerInvoices->count(),
+                    'billed' => round((float) $live->sum(fn (Invoice $inv) => (float) $inv->invoice_total), 2),
+                    'due' => round((float) $live->sum(function (Invoice $inv) {
+                        return max(0, (float) $inv->invoice_total - (float) ($inv->payments_sum_amount ?? 0) - (float) ($inv->credits_sum_amount ?? 0));
+                    }), 2),
+                ];
+            }
+        }
+
+        $tabs = [
+            'name' => 'Name & Address',
+            'general' => 'General Information',
+            'account' => 'Account Summary',
+            'other' => 'Other Information',
+        ];
+        if ($this->customer?->exists) {
+            $tabs['invoices'] = 'Invoices';
         }
 
         return [
@@ -274,14 +309,11 @@ new #[Layout('layouts.app'), Title('Customer')] class extends Component
             'customerCategories' => CustomerLookupOption::optionsFor($companyId, 'customer_category'),
             'accountTypes' => CustomerLookupOption::optionsFor($companyId, 'account_type'),
             'orderDays' => ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
-            'tabs' => [
-                'name' => 'Name & Address',
-                'general' => 'General Information',
-                'account' => 'Account Summary',
-                'other' => 'Other Information',
-            ],
+            'tabs' => $tabs,
             'availableCredit' => (float) $this->credit_limit - (float) $this->balance,
             'openCreditBalance' => round($openCreditBalance, 2),
+            'customerInvoices' => $customerInvoices,
+            'invoiceSummary' => $invoiceSummary,
         ];
     }
 
@@ -537,7 +569,7 @@ new #[Layout('layouts.app'), Title('Customer')] class extends Component
 }; ?>
 
 <div class="desk-page entity-page">
-    <form wire:submit="save" class="desk-main entity-form" @class(['entity-form-readonly' => $viewMode])>
+    <form wire:submit="save" class="desk-main entity-form{{ $viewMode ? ' entity-form-readonly' : '' }}">
         <x-action-bar :title="$viewMode
             ? 'View Customer — '.$customer_id
             : ($customer ? 'Edit Customer — '.$customer_id : 'New Customer')">
@@ -774,6 +806,9 @@ new #[Layout('layouts.app'), Title('Customer')] class extends Component
                     </div>
                 </div>
 
+            @elseif ($activeTab === 'invoices')
+                {{-- Invoice list sits outside the disabled fieldset so PDF links stay clickable in view mode. --}}
+
             @elseif ($activeTab === 'account')
                 <div class="entity-grid-2">
                     <div class="entity-col">
@@ -898,6 +933,71 @@ new #[Layout('layouts.app'), Title('Customer')] class extends Component
                 </div>
             @endif
         </fieldset>
+
+        @if ($activeTab === 'invoices')
+            <div class="entity-invoice-shell">
+                <div class="entity-invoice-panel">
+                    <div class="entity-invoice-summary">
+                        <span><strong>{{ number_format($invoiceSummary['count']) }}</strong> invoice{{ $invoiceSummary['count'] === 1 ? '' : 's' }}</span>
+                        <span>Billed <strong>${{ number_format($invoiceSummary['billed'], 2) }}</strong></span>
+                        <span>Due <strong>${{ number_format($invoiceSummary['due'], 2) }}</strong></span>
+                    </div>
+                    <div class="desk-grid entity-invoice-grid">
+                        <table class="desk-table entity-invoice-table">
+                            <colgroup>
+                                <col class="col-inv">
+                                <col class="col-date">
+                                <col class="col-order">
+                                <col class="col-money">
+                                <col class="col-money">
+                                <col class="col-money">
+                                <col class="col-status">
+                            </colgroup>
+                            <thead>
+                                <tr>
+                                    <th>Invoice #</th>
+                                    <th>Date</th>
+                                    <th>Order #</th>
+                                    <th class="text-right">Total</th>
+                                    <th class="text-right">Paid</th>
+                                    <th class="text-right">Balance</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @forelse ($customerInvoices as $inv)
+                                    @php
+                                        $paid = (float) ($inv->payments_sum_amount ?? 0) + (float) ($inv->credits_sum_amount ?? 0);
+                                        $bal = $inv->isVoid() ? 0 : round((float) $inv->invoice_total - $paid, 2);
+                                    @endphp
+                                    <tr wire:key="cust-inv-{{ $inv->id }}" @class(['is-void' => $inv->isVoid()])>
+                                        <td class="desk-num">
+                                            <a href="{{ route('sales.invoices.pdf', $inv) }}" target="_blank" rel="noopener" class="desk-link">{{ $inv->invoice_number }}</a>
+                                        </td>
+                                        <td>{{ optional($inv->invoice_date)?->format('n/j/Y') }}</td>
+                                        <td class="desk-num">{{ $inv->displayOrderNumber() ?: '—' }}</td>
+                                        <td class="desk-money">${{ number_format((float) $inv->invoice_total, 2) }}</td>
+                                        <td class="desk-money">${{ number_format($paid, 2) }}</td>
+                                        <td class="desk-money">${{ number_format($bal, 2) }}</td>
+                                        <td>
+                                            <span @class([
+                                                'desk-pill',
+                                                'desk-pill-invoiced' => $inv->status === 'PAID',
+                                                'desk-pill-muted' => $inv->isVoid(),
+                                            ])>{{ $inv->status ?: '—' }}</span>
+                                        </td>
+                                    </tr>
+                                @empty
+                                    <tr class="is-empty">
+                                        <td colspan="7">No invoices for this customer.</td>
+                                    </tr>
+                                @endforelse
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        @endif
 
         <div class="entity-footer">
             <div class="entity-tabs" role="tablist" aria-label="Customer sections">

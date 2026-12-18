@@ -9051,6 +9051,88 @@
         box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
     }
 
+    .entity-body:has(+ .entity-invoice-shell) {
+        flex: 0 0 auto;
+        overflow: visible;
+        padding-bottom: 0.35rem;
+    }
+
+    .entity-invoice-shell {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        padding: 0.35rem 1rem 0.65rem;
+        background: #fff;
+    }
+
+    .entity-invoice-panel {
+        display: flex;
+        flex-direction: column;
+        gap: 0.65rem;
+        flex: 1 1 auto;
+        min-height: 0;
+        height: 100%;
+    }
+
+    .entity-invoice-summary {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem 1.25rem;
+        font-size: 13px;
+        color: #334155;
+        flex: 0 0 auto;
+    }
+
+    .entity-invoice-grid {
+        flex: 1 1 auto;
+        min-height: 0;
+        max-height: none;
+        overflow: auto;
+    }
+
+    .entity-form-readonly .entity-invoice-panel,
+    .entity-form-readonly .entity-invoice-panel a {
+        pointer-events: auto;
+    }
+
+    .entity-invoice-grid > .entity-invoice-table {
+        width: 100%;
+        min-width: 46rem;
+        max-width: none;
+        table-layout: fixed;
+    }
+
+    .entity-invoice-grid > .entity-invoice-table .col-inv { width: 12%; }
+    .entity-invoice-grid > .entity-invoice-table .col-date { width: 13%; }
+    .entity-invoice-grid > .entity-invoice-table .col-order { width: 16%; }
+    .entity-invoice-grid > .entity-invoice-table .col-money { width: 14%; }
+    .entity-invoice-grid > .entity-invoice-table .col-status { width: 17%; }
+
+    .entity-invoice-grid > .entity-invoice-table thead th,
+    .entity-invoice-grid > .entity-invoice-table tbody td {
+        min-width: 0;
+        padding: 0.45rem 0.7rem;
+        text-align: left;
+        vertical-align: middle;
+    }
+
+    .entity-invoice-grid > .entity-invoice-table thead th.text-right,
+    .entity-invoice-grid > .entity-invoice-table tbody td.desk-money,
+    .entity-invoice-grid > .entity-invoice-table tbody td.text-right {
+        text-align: right;
+    }
+
+    .entity-invoice-grid tr.is-void td {
+        color: #94a3b8;
+        text-decoration: line-through;
+    }
+
+    .entity-invoice-grid tr.is-void .desk-pill {
+        text-decoration: none;
+    }
+
     .entity-footer-actions {
         display: flex;
         gap: 0.45rem;

@@ -669,7 +669,9 @@ new #[Layout('layouts.app'), Title('Item')] class extends Component
             $this->tobacco_brand_code = '';
             $this->cigarette_pack_size = '';
             $this->tobacco_total_oz = '';
-            $this->tobacco_stick_count = '';
+            if (! $this->keepsStickCount()) {
+                $this->tobacco_stick_count = '';
+            }
 
             return;
         }
@@ -680,10 +682,23 @@ new #[Layout('layouts.app'), Title('Item')] class extends Component
         if (! in_array($this->tobacco_product_type, ['ryo', 'otp'], true)) {
             $this->tobacco_total_oz = '';
         }
-        if (! in_array($this->tobacco_product_type, ['pc1', 'otp'], true)) {
+        if (! $this->keepsStickCount()) {
             $this->tobacco_stick_count = '';
         }
     }
+
+    /** Stick Count is kept for cigar types, and for any MSA item that is not cigarettes / RYO. */
+    private function keepsStickCount(): bool
+    {
+        if (in_array($this->tobacco_product_type, self::STICK_COUNT_TYPES, true)) {
+            return true;
+        }
+
+        return $this->msa_reporting && ! in_array($this->tobacco_product_type, ['cigarettes', 'ryo'], true);
+    }
+
+    /** Tobacco types that keep a Stick Count (cigars per box; used as MSA units per selling unit). */
+    private const STICK_COUNT_TYPES = ['pc1', 'otp', 'cigarillo', 'little_cigar', 'filtered_cigar'];
 
     public function updatedCategoryId(): void
     {
@@ -1382,7 +1397,7 @@ new #[Layout('layouts.app'), Title('Item')] class extends Component
             'tobacco_total_oz' => in_array($this->tobacco_product_type, ['ryo', 'otp'], true) && filled($this->tobacco_total_oz)
                 ? $this->tobacco_total_oz
                 : null,
-            'tobacco_stick_count' => in_array($this->tobacco_product_type, ['pc1', 'otp'], true) && filled($this->tobacco_stick_count)
+            'tobacco_stick_count' => $this->keepsStickCount() && filled($this->tobacco_stick_count)
                 ? (int) $this->tobacco_stick_count
                 : null,
             'item_line_message' => $this->item_line_message,
@@ -1738,6 +1753,18 @@ new #[Layout('layouts.app'), Title('Item')] class extends Component
                                 <label class="entity-check"><input type="checkbox" wire:model="state_reporting" /> State Reporting</label>
                             </div>
                         </div>
+                        {{-- Optional: Stick Count under MSA Reporting on the General tab. Turned off; the field is in the
+                             Tobacco Type section. Remove this comment wrapper to show it here as well.
+                        @if ($msa_reporting && ! in_array($tobacco_product_type, ['cigarettes', 'ryo'], true))
+                            <div class="so-form-row so-form-row-side">
+                                <label class="so-form-lbl" for="msa_stick_count">Stick Count</label>
+                                <input id="msa_stick_count" type="number" min="1" max="250" step="1" wire:model="tobacco_stick_count" class="so-input text-right" style="max-width:8rem" placeholder="per box" />
+                            </div>
+                            <p class="item-hint" style="margin:0.15rem 0 0">
+                                Only for cigars whose name has no box size: cigars in one box (e.g. 30 pouches × 2 = 60). Leave empty when the name already says it (30/2, 25CT).
+                            </p>
+                        @endif
+                        --}}
                         <p class="item-hint" style="margin:0.25rem 0 0">
                             Check the box for each filing this item belongs in. If neither is checked, the item is left off MSA and Michigan state tobacco reports.
                         </p>
@@ -2401,7 +2428,7 @@ new #[Layout('layouts.app'), Title('Item')] class extends Component
                             <input id="manufacturer" wire:model="manufacturer" class="so-input" />
                         </div>
                         <div class="item-flag-list" style="margin:0.35rem 0">
-                            <label class="entity-check"><input type="checkbox" wire:model="msa_reporting" /> MSA Reporting</label>
+                            <label class="entity-check"><input type="checkbox" wire:model.live="msa_reporting" /> MSA Reporting</label>
                             <label class="entity-check"><input type="checkbox" wire:model="state_reporting" /> State Reporting</label>
                         </div>
                         <p class="item-hint" style="grid-column:1/-1;margin:0 0 0.35rem">
@@ -2413,7 +2440,10 @@ new #[Layout('layouts.app'), Title('Item')] class extends Component
                                 <option value="">— Not tobacco —</option>
                                 <option value="cigarettes">Cigarettes</option>
                                 <option value="otp">OTP</option>
+                                <option value="cigarillo">Cigar / Cigarillo</option>
                                 <option value="pc1">Premium Cigar (PC1)</option>
+                                <option value="little_cigar">Little Cigar</option>
+                                <option value="filtered_cigar">Filtered Cigar</option>
                                 <option value="ryo">RYO</option>
                             </select>
                         </div>
@@ -2445,9 +2475,17 @@ new #[Layout('layouts.app'), Title('Item')] class extends Component
                             @if ($tobacco_product_type === 'ryo' || $tobacco_product_type === 'otp')
                                 <div class="so-form-row so-form-row-side"><label class="so-form-lbl" for="tobacco_total_oz">Total Oz (RYO)</label><input id="tobacco_total_oz" wire:model="tobacco_total_oz" class="so-input text-right" style="max-width:8rem" /></div>
                             @endif
-                            @if ($tobacco_product_type === 'pc1' || $tobacco_product_type === 'otp')
-                                <div class="so-form-row so-form-row-side"><label class="so-form-lbl" for="tobacco_stick_count">Stick Count (PC1)</label><input id="tobacco_stick_count" wire:model="tobacco_stick_count" class="so-input text-right" style="max-width:8rem" /></div>
+                            @if (in_array($tobacco_product_type, ['pc1', 'otp', 'cigarillo', 'little_cigar', 'filtered_cigar'], true))
+                                <div class="so-form-row so-form-row-side"><label class="so-form-lbl" for="tobacco_stick_count">Stick Count</label><input id="tobacco_stick_count" type="number" min="1" max="250" step="1" wire:model="tobacco_stick_count" class="so-input text-right" style="max-width:8rem" placeholder="per box" /></div>
+                                <p class="item-hint" style="grid-column:1/-1;margin:0.15rem 0 0.35rem">
+                                    Cigars in one selling unit (box), e.g. 30 pouches × 2 = 60. The MSA file sends this as units per pack.
+                                </p>
                             @endif
+                        @elseif ($msa_reporting)
+                            <div class="so-form-row so-form-row-side"><label class="so-form-lbl" for="tobacco_stick_count_ext">Stick Count</label><input id="tobacco_stick_count_ext" type="number" min="1" max="250" step="1" wire:model="tobacco_stick_count" class="so-input text-right" style="max-width:8rem" placeholder="per box" /></div>
+                            <p class="item-hint" style="grid-column:1/-1;margin:0.15rem 0 0.35rem">
+                                Only for cigars whose name has no box size: cigars in one box (e.g. 30 pouches × 2 = 60). Leave empty when the name already says it (30/2, 25CT).
+                            </p>
                         @endif
                     </div>
                     <div class="inv-card">

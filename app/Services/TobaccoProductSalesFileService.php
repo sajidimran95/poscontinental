@@ -9,6 +9,8 @@ use App\Models\Item;
 use App\Support\TobaccoItem;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 /**
@@ -69,6 +71,8 @@ class TobaccoProductSalesFileService
         $fileYmd = now()->format('Ymd');
         $license = $this->licenseDigits($company, $product);
         $customers = $this->collectCustomerSalesFromInvoices($invoices, $product);
+        $this->weekEnd = $this->parseDay($periodEnd) ?? Carbon::today();
+        $this->changeAfterWeekEnd = null;
         $bidMap = $this->collectBidMap($invoices, $product);
 
         $lines = [];
@@ -100,7 +104,8 @@ class TobaccoProductSalesFileService
             foreach ($bucket['lines'] as $sale) {
                 /** @var Item $item */
                 $item = $sale['item'];
-                $code14 = $this->itemCode14($item);
+                // MSA keys a brand on the distributor SKU (our item code), as the old system and Nashville send it.
+                $code14 = $this->skuCode14($item);
                 $key = $code14.'|'.$sale['date'];
                 if (! isset($grouped[$key])) {
                     $grouped[$key] = ['code' => $code14, 'date' => $sale['date'], 'qty' => 0.0, 'amount' => 0.0];
@@ -177,7 +182,32 @@ class TobaccoProductSalesFileService
                 continue;
             }
             $totalOnHand += $meta['onHand'];
-            $lines[] = $this->bid($code14, $meta['item'], $companyState, $meta['onHand']);
+            $lines[] = $this->bid($this->itemCode14($meta['item']), $meta['item'], $companyState, $meta['onHand'], $code14);
+            $bidCount++;
+        }
+
+        // As Nashville: every item with MSA Reporting on that has stock at the week end is a
+        // Brand record too, even with no sale this week (MSA tracks inventory for all brands).
+        // An item with 0 stock is only reported when a sale explains it (handled above).
+        $stocked = [];
+        foreach ($this->msaItemsWithStock($company, $product) as $item) {
+            $sku = $this->skuCode14($item);
+            if (isset($usedCodes[$sku])) {
+                continue;
+            }
+            $onHand = $this->onHandAtWeekEnd($item);
+            if ($onHand <= 0) {
+                continue;
+            }
+            if (! isset($stocked[$sku])) {
+                $stocked[$sku] = ['item' => $item, 'onHand' => 0];
+            }
+            $stocked[$sku]['onHand'] += $onHand;
+        }
+        ksort($stocked, SORT_STRING);
+        foreach ($stocked as $sku => $meta) {
+            $totalOnHand += $meta['onHand'];
+            $lines[] = $this->bid($this->itemCode14($meta['item']), $meta['item'], $companyState, $meta['onHand'], (string) $sku);
             $bidCount++;
         }
 
@@ -330,11 +360,11 @@ class TobaccoProductSalesFileService
                 }
                 $seen[$id] = true;
 
-                $code14 = $this->itemCode14($item);
-                if (! isset($map[$code14])) {
-                    $map[$code14] = ['item' => $item, 'onHand' => 0];
+                $sku14 = $this->skuCode14($item);
+                if (! isset($map[$sku14])) {
+                    $map[$sku14] = ['item' => $item, 'onHand' => 0];
                 }
-                $map[$code14]['onHand'] += $this->onHandQty($item);
+                $map[$sku14]['onHand'] += $this->onHandAtWeekEnd($item);
             }
         }
 
@@ -495,6 +525,12 @@ class TobaccoProductSalesFileService
             return false;
         }
 
+        // Safety: MSA ticked by mistake on candy, drinks or other non-tobacco (e.g. CANDY BAG).
+        // The item must be tobacco by its category / Tobacco Type, or a paper, tube or wrap.
+        if (! TobaccoItem::isTobacco($item) && ! TobaccoItem::isPaperTubeWrap($item)) {
+            return false;
+        }
+
         if ($product === 'all') {
             return true;
         }
@@ -513,37 +549,236 @@ class TobaccoProductSalesFileService
             .(string) ($item->subcategory?->name ?? '')
         ));
 
-        return (bool) preg_match('/\b(hemp|thc|thca|delta[\s-]?[89]|cannabis)\b/', $hay);
+        // Same rule as the Nashville exporter: THC / kratom / CBD / mushroom products and
+        // batteries / chargers stay out. Hemp stays in only as a wrap, paper, tube or cone (003261).
+        if (preg_match('/\b(thc|thca|thcp|hhc|delta[\s-]?(8|9|10)|cannabis|kratom|kanna|mushroom|psilly|cbd\s*(gumm|flower|oil|vape))/', $hay)) {
+            return true;
+        }
+        if (preg_match('/\bhemp\b/', $hay) && ! TobaccoItem::isPaperTubeWrap($item)) {
+            return true;
+        }
+
+        return (bool) preg_match('/\b(batter(y|ies)|chargers?)\b/', strtolower((string) ($item->description ?? '')));
     }
 
-    /** Items per selling unit (pack 20, carton 200, 5ct pouch 5). */
+    /**
+     * Items per selling unit, ported from the Nashville exporter:
+     * cigarettes 200 (carton), wraps in pouches ("30/4CT POUCH" → 30), cigars in sticks
+     * ("60PC", "5 CIGARS 8 PK" → 40), otherwise the pack count in the name or the item's
+     * stick / pack field, with Nashville's defaults (nicotine pouch roll 5, cigarillo 20 …).
+     */
     protected function itemsPerSellingUnit(Item $item): int
     {
+        if (TobaccoItem::kind($item) === 'cigarettes') {
+            // Read this before any "CT" in the name: ".5 ct" is not 5 sticks.
+            return 200;
+        }
+
         $desc = strtoupper((string) ($item->description ?: $item->item_code));
-        if (preg_match('/\b(\d+)\s*CT\b/', $desc, $m)) {
-            return max(1, (int) $m[1]);
+        $msaCategory = $this->nacsCode($item);
+
+        if (preg_match('/\b(\d{1,3})\s*\/\s*\d{1,2}\s*ct\s+pouch/i', $desc, $m)) {
+            return (int) $m[1];
         }
-        if (str_contains($desc, 'CARTON')) {
+
+        $custom = (int) ($item->tobacco_stick_count ?: 0) ?: (int) ($item->cigarette_pack_size ?: 0);
+
+        if ($this->isCigarItem($desc, $msaCategory)) {
+            $sticks = $this->cigarSticksInText($desc);
+            if ($sticks === null && $custom >= 2 && $custom <= 30
+                && preg_match('/\b([2-5])\s*(?:(?:mini|premium)\s+)*(?:cigars?\s+|cigarillos?\s+)?for\s*\$?\s*\d/i', $desc, $p)
+                && $custom * (int) $p[1] <= 100) {
+                $sticks = $custom * (int) $p[1];
+            }
+            if ($sticks !== null) {
+                return $sticks;
+            }
+        }
+
+        $inferred = $this->inferItemsPerSellingUnit($item, $desc);
+
+        if ($custom >= 1 && $custom <= 250) {
+            if ($custom === 1 && $inferred > 1) {
+                return $inferred;
+            }
+            if ($inferred >= 10 && $custom !== $inferred && preg_match('/\b(box\s+of|ct|count|pack|pk|pcs?)\b/i', $desc)) {
+                return $inferred;
+            }
+
+            return $custom;
+        }
+
+        return $inferred;
+    }
+
+    protected function isCigarItem(string $description, string $msaCategory): bool
+    {
+        if (in_array($msaCategory, ['003251', '003252'], true)) {
+            return true;
+        }
+
+        return ! in_array($msaCategory, ['003261', '003292'], true)
+            && (bool) preg_match('/\b(cigars?|cigarillos?)\b/i', $description);
+    }
+
+    protected function cigarSticksInText(string $text): ?int
+    {
+        $text = strtolower($text);
+        if (preg_match('/\b(\d{2,3})\s*(?:pc|pcs|ct|count)\b/', $text, $m)
+            || preg_match('/\b(\d{2,3})[\s.]+(?:(?:mini|premium|handmade|pipe|tobacco|natural|leaf)[\s.]+)*(?:cigarillos?|cigars)\b/', $text, $m)) {
+            $n = (int) $m[1];
+            if ($n >= 2 && $n <= 250) {
+                return $n;
+            }
+        }
+        if (preg_match('/\b([1-9])\s+(?:(?:mini|premium)\s+)*(?:cigars?|cigarillos?)\b(?:\s+per\s+(?:pack|pouch))?(.*)$/', $text, $per)
+            && preg_match('/\b(\d{1,2})\s*(?:pk|pac|pack|packs)\b/', $per[2], $packs)) {
+            $n = (int) $per[1] * (int) $packs[1];
+            if ($n >= 2 && $n <= 250 && (int) $packs[1] > 1 && (int) $packs[1] <= 30) {
+                return $n;
+            }
+        }
+        if (preg_match('/\b([2-9])\s+(?:premium\s+)?cigars\b(?!\s+for\b)(?:\s+fresh)?\s+pack\b/', $text, $m)) {
+            return (int) $m[1];
+        }
+        // Box of pouches written as packs / cigars per pack: "30/2/1.29" → 60, "5/3/99" → 15,
+        // "15/5FOR3/99" → 75, "10/5P" → 50. Only 2–5 per pack, so "25/24CT" papers never match.
+        // "40/8CT" (Backwoods box): 40 cigars in 8 packs.
+        if (preg_match('/\b(\d{2,3})\s*\/\s*(\d{1,2})\s*ct\b/', $text, $m) && (int) $m[1] > (int) $m[2] && (int) $m[1] <= 250) {
+            return (int) $m[1];
+        }
+        if (preg_match('/\b(\d{1,2})\s*\/\s*([2-5])(?=\s*(?:\/|for|p\b|pk|pack|\$|\s|$))/', $text, $m)) {
+            $n = (int) $m[1] * (int) $m[2];
+            if ((int) $m[1] >= 2 && $n >= 2 && $n <= 250) {
+                return $n;
+            }
+        }
+
+        return null;
+    }
+
+    protected function inferItemsPerSellingUnit(Item $item, string $description): int
+    {
+        $text = $description !== '' ? $description : (string) $item->description;
+        // Counts are read from the item name only. With the category name appended, a price
+        // such as "30/2/1.29" next to category "Cigars" was read as 29 cigars.
+        $name = strtolower($text);
+        $haystack = strtolower(trim($text.' '.($item->subcategory?->name ?? '').' '.($item->category?->name ?? '')));
+
+        if (preg_match('/\bbox\s+of\s+(\d{1,3})\b/', $name, $m) && (int) $m[1] >= 1 && (int) $m[1] <= 250) {
+            return (int) $m[1];
+        }
+        if (preg_match('/\b(\d{1,3})\s*(?:[a-z]+\s*)?(?:per\s*|\/\s*)(box|bx|tray|jar|case|display|carton)\b/', $name, $m)
+            || preg_match('/\b(\d{1,3})\s*(box|bx)\b/', $name, $m)) {
+            $n = (int) $m[1];
+            if ($n >= 1 && $n <= 999) {
+                return $n;
+            }
+        }
+        if (preg_match_all('/\b(\d{1,3})\s*(pc|pcs|pk|pack|packs|ct|count|pouch|pouches|pouchs)\b/', $name, $all)) {
+            $counts = array_filter(array_map('intval', $all[1]), fn ($n) => $n >= 1 && $n <= 250);
+            if (! empty($counts)) {
+                return max($counts);
+            }
+        }
+        if (preg_match('/\b(\d{2,3})\s*(?:premium\s+)?(cigarillos?|cigars|cones|wraps|leaves|filters|tips|booklets|books)\b/', $name, $m)
+            && (int) $m[1] >= 2 && (int) $m[1] <= 250) {
+            return (int) $m[1];
+        }
+        if (preg_match('/\b(\d{1,3})\s*(?:[a-z]+\s*)?(?:per\s*|\/\s*)(pack|pk|bag|tin|tube|tupe)\b/', $name, $m)
+            || preg_match('/\bpack\s+(\d{1,3})\b/', $name, $m)) {
+            $n = (int) $m[1];
+            if ($n >= 2 && $n <= 250) {
+                return $n;
+            }
+        }
+        if (preg_match('/\b(zyn|velo|rogue)\b|\bon!|\bnicotine\s+pouch/', $haystack)) {
+            return 5;
+        }
+
+        $isAccessory = (bool) preg_match('/\b(holder|filler|shooter|pillow|wallet|bag|costume|pipe|glass|tray|machine|roller|cutter|case)\b/', $name);
+        if (preg_match('/\bblazy\s+su[sz]an\b/', $name) && ! $isAccessory) {
+            if (preg_match('/\bcones?\s+jarr?\b/', $name)) {
+                return 50;
+            }
+            if (preg_match('/\bcones?\b/', $name)) {
+                return 21;
+            }
+            if (preg_match('/\b(papers?|tips|filters)\b/', $name)) {
+                return 50;
+            }
+        }
+        if (preg_match('/\braw\b/', $name) && ! $isAccessory) {
+            if (preg_match('/\bcones\b|\bcone\s+(classic|organic|black|king|1|natural|ethereal|single)\b/', $name)) {
+                return 32;
+            }
+            if (preg_match('/\b(papers?|connoisseu?rs?|rolls?|ro)\b/', $name)) {
+                return 24;
+            }
+            if (preg_match('/\btips\b/', $name)) {
+                return 50;
+            }
+        }
+        if (preg_match('/\b(lighter|zippo|torch|bic\b|clipper)\b/', $haystack)) {
+            return 1;
+        }
+        $isVapor = (bool) preg_match('/\be-?cig|\b(vape|disposable|puffs?|pods?|juul|vuse|elf\s*bar|geek|device)\b/', $haystack);
+        if (! $isVapor && (preg_match('/\bcarton\b/', $name) || preg_match('/\bcigarettes?\b/', $name))
+            && ! preg_match('/\bcigarettes?\s+(holder|rolling|roller|machine|tubes?|case|tobacco)\b/', $name)) {
             return 200;
         }
-
-        $pack = (int) ($item->cigarette_pack_size ?: 0);
-        $sticks = (int) ($item->tobacco_stick_count ?: 0);
-        $kind = TobaccoItem::kind($item);
-
-        // Cigarettes are sold and reported by the carton (200 sticks), as in Nashville's MSA file.
-        if ($kind === 'cigarettes') {
-            return 200;
+        if (preg_match('/\b(can|roll|cans)\b/', $haystack) && preg_match('/\b(moist|snuff|cope|skoal|copenhagen)\b/', $haystack)) {
+            return 5;
         }
-
-        if ($sticks > 0) {
-            return $sticks;
+        if (preg_match('/\b(cigarillo|little\s+cigar|filtered\s+cigar)\b/', $haystack)) {
+            return 20;
         }
-        if ($pack > 1) {
-            return $pack;
+        if (preg_match('/\b(pod|pods|refill)\b/', $haystack)) {
+            return 4;
+        }
+        if (preg_match('/\b(e-?cig|vape|disposable|puff|juul|elf\s*bar|geek)\b/', $haystack)) {
+            return 1;
+        }
+        if (preg_match('/\bcigar\b/', $haystack)) {
+            return 20;
         }
 
         return 1;
+    }
+
+    protected ?Carbon $weekEnd = null;
+
+    /** @var array<int, float>|null item id => stock change after the week end */
+    protected ?array $changeAfterWeekEnd = null;
+
+    /**
+     * Stock at the end of the reported week, as Nashville sends it:
+     * today's on hand minus every inventory journal change dated after the week end.
+     */
+    protected function onHandAtWeekEnd(Item $item): int
+    {
+        $current = (float) ($item->quantity_in_stock ?? 0);
+        if (! $this->weekEnd || $this->weekEnd->isToday() || $this->weekEnd->isFuture()) {
+            return max(0, (int) round($current));
+        }
+
+        if ($this->changeAfterWeekEnd === null) {
+            $this->changeAfterWeekEnd = [];
+            if (Schema::hasTable('inventory_journal_entries')) {
+                $this->changeAfterWeekEnd = DB::table('inventory_journal_entries')
+                    ->where('company_id', (int) $item->company_id)
+                    ->where('created_at', '>', $this->weekEnd->copy()->endOfDay())
+                    ->groupBy('item_id')
+                    ->selectRaw('item_id, SUM(qty_change) as qty')
+                    ->pluck('qty', 'item_id')
+                    ->map(fn ($v) => (float) $v)
+                    ->all();
+            }
+        }
+
+        $after = (float) ($this->changeAfterWeekEnd[(int) $item->id] ?? 0);
+
+        return max(0, (int) round($current - $after));
     }
 
     protected function onHandQty(Item $item): int
@@ -571,6 +806,97 @@ class TobaccoProductSalesFileService
      * 14-digit numeric product code from Primary UPC, else item code, else id.
      * Approved BID/PUR product identity is this UPC — not a sequential 1,2,3 key.
      */
+    /**
+     * Items with MSA Reporting on for this company and file type (cigarettes / other).
+     *
+     * @return Collection<int, Item>
+     */
+    protected function msaItemsWithStock(Company $company, string $product): Collection
+    {
+        return Item::query()
+            ->with(['category', 'subcategory'])
+            ->where('company_id', (int) $company->id)
+            ->where('msa_reporting', true)
+            ->orderBy('id')
+            ->get()
+            ->filter(fn (Item $item) => $this->itemMatchesFileProduct($item, $product))
+            ->values();
+    }
+
+    /** @var array<int, string> item id => 14-char SKU */
+    protected array $sku14Cache = [];
+
+    /**
+     * Distributor SKU for BID/PUR: the item code, left-padded with 0 to 14 (letters kept),
+     * e.g. 2079D → 0000000002079D. This is the key MSA has on file from the old system,
+     * and what the Nashville exporter sends. No item code → the UPC code.
+     */
+    protected function skuCode14(Item $item): string
+    {
+        $id = (int) $item->id;
+        if (isset($this->sku14Cache[$id])) {
+            return $this->sku14Cache[$id];
+        }
+
+        $key = $this->skuKey((string) ($item->item_code ?? ''));
+        if ($key === null) {
+            return $this->sku14Cache[$id] = $this->itemCode14($item);
+        }
+
+        // As Nashville: MSA ties one SKU to one product in every weekly file, so when two items
+        // pad to the same SKU (2154 / 02154) the oldest item keeps it and the other gets a
+        // private code built from its id. This never depends on which items sold this week.
+        $claims = $this->skuClaims((int) $item->company_id);
+        $owner = $claims[$key] ?? $id;
+        if ($owner !== $id) {
+            return $this->sku14Cache[$id] = $this->syntheticGtin14($item);
+        }
+
+        return $this->sku14Cache[$id] = $key;
+    }
+
+    /** Item code → 14-char SKU (letters kept), or null when it has nothing usable. */
+    protected function skuKey(string $itemCode): ?string
+    {
+        $raw = preg_replace('/[^A-Za-z0-9]+/', '', $itemCode) ?: '';
+        if ($raw === '' || preg_match('/^0+$/', $raw)) {
+            return null;
+        }
+        if (strlen($raw) > 14) {
+            $raw = substr($raw, -14);
+        }
+
+        return str_pad($raw, 14, '0', STR_PAD_LEFT);
+    }
+
+    /** @var array<int, array<string, int>> company id => SKU => owning (lowest) item id */
+    protected array $skuClaimsCache = [];
+
+    /** @return array<string, int> */
+    protected function skuClaims(int $companyId): array
+    {
+        if (isset($this->skuClaimsCache[$companyId])) {
+            return $this->skuClaimsCache[$companyId];
+        }
+
+        $claims = [];
+        $rows = DB::table('items')->where('company_id', $companyId)->orderBy('id')->get(['id', 'item_code']);
+        foreach ($rows as $row) {
+            $key = $this->skuKey((string) $row->item_code);
+            if ($key !== null && ! isset($claims[$key])) {
+                $claims[$key] = (int) $row->id;
+            }
+        }
+
+        return $this->skuClaimsCache[$companyId] = $claims;
+    }
+
+    /** Private GTIN-style code (indicator 2 + item id), as Nashville's syntheticGtin14. */
+    protected function syntheticGtin14(Item $item): string
+    {
+        return '2'.str_pad((string) max(1, (int) $item->id % 10000000000000), 13, '0', STR_PAD_LEFT);
+    }
+
     /** @var array<int, string> item id => 14-digit code */
     protected array $code14Cache = [];
 
@@ -597,15 +923,13 @@ class TobaccoProductSalesFileService
             }
         }
 
-        // 3) No barcode anywhere → old behaviour (digits of primary UPC / item code / id).
+        // 3) No real barcode: as Nashville, keep Primary UPC digits of retail length (8–14),
+        //    otherwise a stable private code 2 + item id (never all zeros, never the item code).
         if ($upc === null) {
-            $upc = preg_replace('/\D+/', '', (string) ($item->primary_upc ?: '')) ?: '';
-            if ($upc === '') {
-                $upc = preg_replace('/\D+/', '', (string) ($item->item_code ?: '')) ?: '';
-            }
-            if ($upc === '') {
-                $upc = (string) $item->id;
-            }
+            $digits = preg_replace('/\D+/', '', (string) ($item->primary_upc ?: '')) ?: '';
+            $upc = (strlen($digits) >= 8 && strlen($digits) <= 14 && ! preg_match('/^0+$/', $digits))
+                ? $digits
+                : $this->syntheticGtin14($item);
         }
 
         return $this->code14Cache[$id] = $this->numDigits($upc, 14);
@@ -856,11 +1180,13 @@ class TobaccoProductSalesFileService
      * MULTICAT: desc 32–81, promo desc 82–131, items/unit 132–137, promo Y/N 138.
      * Never write PROMO into NACS. Promo wording stays in columns 82–131 only.
      */
-    protected function bid(string $code14, Item $item, string $companyState, int $onHand = 0): string
+    protected function bid(string $code14, Item $item, string $companyState, int $onHand = 0, ?string $sku14 = null): string
     {
-        $rawDesc = $this->upperAscii((string) ($item->description ?: $item->item_code));
+        $sku14 = $sku14 ?? $code14;
+        // Full item name, as the old system and Nashville send it (MSA matched brands on this text).
+        $rawDesc = trim(preg_replace('/\s+/', ' ', $this->upperAscii((string) ($item->description ?: $item->item_code))) ?? '');
         $promo = $this->promoDetails($item);
-        $desc = $this->productDescriptionWithoutPromo($rawDesc, $promo['description']);
+        $desc = $rawDesc !== '' ? $rawDesc : 'PRODUCT '.$item->item_code;
         if (strlen($desc) > self::BID_DESC_LEN) {
             $desc = substr($desc, 0, self::BID_DESC_LEN);
         }
@@ -870,8 +1196,8 @@ class TobaccoProductSalesFileService
 
         return $this->fields([
             ['BID', 3],
-            [$code14, 14, '0', STR_PAD_LEFT],
-            [$code14, 14, '0', STR_PAD_LEFT],
+            [$code14, 14, '0', STR_PAD_LEFT], // UPC (GTIN-14)
+            [$sku14, 14, '0', STR_PAD_LEFT],  // distributor SKU = item code
             [$desc, self::BID_DESC_LEN],
             [$promoDesc, self::BID_PROMO_DESC_LEN],
             [$this->num($unitSize, 6), 6, '0', STR_PAD_LEFT],
@@ -1172,6 +1498,29 @@ class TobaccoProductSalesFileService
     {
         $type = TobaccoItem::kind($item);
 
+        // Order follows the Nashville exporter: vapor first, then papers / tubes / wraps.
+        $name = strtolower((string) ($item->description ?? ''));
+        // Lighters / torches are an MSA accessory (003263), never vapor — as in the Nashville exporter.
+        if (preg_match('/\b(lighters?|zippo|bic|clipper\s*lighter)\b/', $name) || preg_match('/\btorch\b.*\blighter\b|\blighter\b.*\btorch\b/', $name)) {
+            return '003263';
+        }
+        // As Nashville's category description code: a subcategory, then category, whose Code is a
+        // 6-digit MSA code (e.g. 003211) decides for every item in it.
+        foreach ([$item->subcategory?->code, $item->category?->code] as $catCode) {
+            $catCode = preg_replace('/\D+/', '', (string) $catCode) ?: '';
+            if (strlen($catCode) === 6 && str_starts_with($catCode, '003')) {
+                return $catCode;
+            }
+        }
+        if (in_array($type, ['vape', 'ecig'], true)
+            || ($type !== 'cigarettes' && preg_match('/\be-?cig(?:arettes?|ars?|s)?\b|\b(vape|disposable|puffs?|pods?|juul|elf\s*bar|geek\s*bar|mr\s*fog)\b/', $name))) {
+            return '003292';
+        }
+        // Papers, tubes, wraps and hemp wraps → 003261, even when Tobacco Type is ryo.
+        if ($type !== 'cigarettes' && TobaccoItem::isPaperTubeWrap($item)) {
+            return '003261';
+        }
+
         return match (true) {
             in_array($type, ['cigarettes', 'cigarette', 'cig'], true) => '003231',
             in_array($type, ['ryo'], true) => '003221',
@@ -1179,9 +1528,31 @@ class TobaccoProductSalesFileService
             in_array($type, ['cigarillo'], true) => '003251',
             in_array($type, ['little_cigar', 'filtered_cigar'], true) => '003252',
             in_array($type, ['vape', 'ecig'], true) => '003292',
-            in_array($type, ['pc1', 'premium_cigar'], true) => '003261',
-            default => '003211',
+            in_array($type, ['pc1', 'premium_cigar'], true) => '003227',
+            default => $this->msaCodeFromName($name) ?? '003211',
         };
+    }
+
+    /**
+     * Item on a generic tobacco / snuff category whose name says cigar or pipe
+     * ("SWISHER BLK WINE CIG", "DUTCH ... CIG", "DA LEAF 2/99", "GAMBLER PIPE GOLD 6OZ").
+     */
+    protected function msaCodeFromName(string $name): ?string
+    {
+        if (preg_match('/\b(snuff|snus|chew|pouch(es)?|zyn|velo|long\s*cut|fine\s*cut|moist)\b/', $name)) {
+            return null;
+        }
+        if (preg_match('/\b(little|filtered)\s+cigars?\b|\bfiltered\b|\bl\/c\b/', $name)) {
+            return '003252';
+        }
+        if (preg_match('/\b(cigs?|cigars?|cigarillos?|swisher|dutch|backwoods?|woods|leaf)\b/', $name)) {
+            return '003251';
+        }
+        if (preg_match('/\bpipe\b/', $name)) {
+            return '003241';
+        }
+
+        return null;
     }
 
     protected function zip9(string $zip): string

@@ -1146,7 +1146,10 @@ class TobaccoXmlService
         if (in_array($type, ['ryo'], true) || (float) ($item?->tobacco_total_oz ?? 0) > 0) {
             $row['TotalOz'] = number_format(max(0, (float) ($item?->tobacco_total_oz ?: 0) * $qty), 2, '.', '');
         }
-        if (in_array($type, ['pc1', 'premium_cigar'], true) || (int) ($item?->tobacco_stick_count ?? 0) > 0) {
+        // Stick Count on other cigar items is for the MSA file (sticks per box), so the
+        // Michigan return keeps sending StickCount only for premium cigars and OTP, as before.
+        if (in_array($type, ['pc1', 'premium_cigar'], true)
+            || ((int) ($item?->tobacco_stick_count ?? 0) > 0 && $type === 'otp')) {
             $row['StickCount'] = (string) max(0, (int) (($item?->tobacco_stick_count ?: 0) * $qty));
         }
         $row['Address'] = $addr;

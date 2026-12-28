@@ -98,6 +98,7 @@ class TobaccoItem
     /** @var list<string> */
     private const WALK_IN_TOBACCO_TYPES = [
         'cigarettes', 'cigarette', 'cig', 'otp', 'ryo', 'pc1', 'premium_cigar',
+        'little_cigar', 'filtered_cigar',
         'cigar', 'cigars', 'cigarillo', 'pipe', 'snuff', 'chew', 'smokeless',
         'vape', 'ecig', 'e-cig', 'nicotine',
     ];
@@ -105,6 +106,35 @@ class TobaccoItem
     private const WALK_IN_TOBACCO_PATTERN = '/\b(tobacco|cigarettes?|cigars?|cigarillos?|snuff|snus|smokeless|nicotine|nic[\s-]?pouch(es)?|vapes?|vaping|e-?cigs?|e-?cigarettes?|hookah|shisha|roll[\s-]your[\s-]own|ryo)\b/';
 
     private const WALK_IN_ACCESSORY_PATTERN = '/\b(lighters?|papers?|ashtrays?|grinders?|cleaners?|accessor(y|ies)|holders?|filters?|tips)\b/';
+
+    /**
+     * Papers, tubes, wraps, cones and hemp wraps/papers (MSA category 003261).
+     * Category PAPER & TUBE / TUBE decides first, even when Tobacco Type says ryo.
+     * Otherwise the item name decides, but never for cigarettes or premium cigars.
+     */
+    public static function isPaperTubeWrap(?Item $item): bool
+    {
+        if (! $item) {
+            return false;
+        }
+
+        $cat = strtolower(trim(
+            (string) ($item->category?->name ?? '').' '.(string) ($item->subcategory?->name ?? '')
+        ));
+        if ($cat !== '' && preg_match('/\b(papers?|tubes?|wraps?|cones?)\b/', $cat)) {
+            return true;
+        }
+        if (str_contains($cat, 'cigaret')) {
+            return false;
+        }
+
+        $name = strtolower(trim((string) ($item->description ?? '')));
+        if ($name === '' || preg_match('/\b(toro|robusto|churchill|corona|torpedo|gordo|gordito|belicoso|rothschild|premium cig)/', $name)) {
+            return false;
+        }
+
+        return (bool) preg_match('/\b(papers?|tubes?|wraps?|cones?|hemp)\b/', $name);
+    }
 
     public static function reportsMsa(?Item $item): bool
     {
@@ -153,11 +183,20 @@ class TobaccoItem
             return $type;
         }
 
-        return self::inferredKind($item) ?? 'otp';
+        $inferred = self::inferredKind($item);
+        if ($inferred === null) {
+            return 'otp';
+        }
+
+        if (in_array($inferred, ['cigarillo', 'pipe', 'otp'], true)) {
+            return self::kindFromDescription($item) ?? $inferred;
+        }
+
+        return $inferred;
     }
 
     /**
-     * Item form tobacco type (cigarettes / otp / pc1 / ryo) inferred from category.
+     * Item form tobacco type inferred from category and, for cigars, the item name.
      */
     public static function suggestedFormType(?Item $item): ?string
     {
@@ -169,6 +208,9 @@ class TobaccoItem
             'cigarettes', 'cigarette', 'cig' => 'cigarettes',
             'ryo' => 'ryo',
             'pc1', 'premium_cigar' => 'pc1',
+            'cigarillo' => 'cigarillo',
+            'little_cigar' => 'little_cigar',
+            'filtered_cigar' => 'filtered_cigar',
             default => 'otp',
         };
     }
@@ -248,6 +290,40 @@ class TobaccoItem
             || str_contains($haystack, 'nicotine')
         ) {
             return 'otp';
+        }
+
+        return null;
+    }
+
+    /**
+     * Cigar subcategory currently means cigarillo. The item name separates
+     * little/filtered cigars and premium cigars so the MSA category can follow.
+     */
+    private static function kindFromDescription(Item $item): ?string
+    {
+        $name = strtolower(trim((string) ($item->description ?? '').' '.(string) ($item->item_code ?? '')));
+        if ($name === '') {
+            return null;
+        }
+
+        if (preg_match('/\b(tube|paper|wrap|ocb)\b/', $name) && ! preg_match('/\b(toro|robusto|churchill|corona|torpedo|gordo|gordito|belicoso|rothschild|premium cig)/', $name)) {
+            return null;
+        }
+
+        if (preg_match('/\blittle\s*(?:&|and)\s*wild\b/', $name)) {
+            return null;
+        }
+
+        if (preg_match('/\b(filtered cigars?|filtered cig|filter cigars?|filter cig|filter ed cig|little cigars?|little cig|swisher little|ohm filter|blackstone filter|prime time little|show filtered)\b/', $name)) {
+            return preg_match('/\b(filtered|filter)\b/', $name) ? 'filtered_cigar' : 'little_cigar';
+        }
+
+        if (preg_match('/\bdutch master\b/', $name)) {
+            return null;
+        }
+
+        if (preg_match('/\b(toro|robusto|churchill|corona|torpedo|gordo|gordito|belicoso|rothschild|premium cigars?|premium cig)\b/', $name)) {
+            return 'pc1';
         }
 
         return null;

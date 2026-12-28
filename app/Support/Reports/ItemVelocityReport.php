@@ -10,7 +10,9 @@ use Illuminate\Support\Facades\DB;
 /**
  * Item Velocity Report — how fast each item sells over a date window.
  *
- * Counts **invoiced** sales only (sales order with no invoice is excluded).
+ * Counts **invoiced** sales (sales order with no invoice is not a sale).
+ * Orders not invoiced yet are shown separately (open_qty / open_sales / open_orders,
+ * by order_date in the window) and never change rank, class or Qty Sold.
  * Date window uses invoice_date; qty prefers qty_shipped when set, else qty_ordered.
  * Same as MSA: returns reduce that customer's in-period sales; orphan returns
  * (no matching sale in period for that customer) are not counted.
@@ -144,8 +146,44 @@ class ItemVelocityReport
                 ->values();
         }
 
+        // ---- 1b) Ordered but not invoiced yet (open sales orders in the window, by order date) ----
+        $openQuery = DB::table('sales_order_lines as sol')
+            ->join('sales_orders as so', 'so.id', '=', 'sol.sales_order_id')
+            ->where('so.company_id', $companyId)
+            ->whereNotNull('sol.item_id')
+            ->whereDate('so.order_date', '>=', $from)
+            ->whereDate('so.order_date', '<=', $to)
+            ->whereRaw("UPPER(COALESCE(so.status, '')) NOT IN ('VOID', 'VOIDED', 'CANCELLED', 'CANCELED')")
+            ->whereNotExists(function ($q) {
+                $q->select(DB::raw(1))
+                    ->from('invoices as inv2')
+                    ->whereColumn('inv2.sales_order_id', 'so.id')
+                    ->whereRaw("UPPER(COALESCE(inv2.status, '')) NOT IN ('VOID', 'VOIDED', 'CANCELLED', 'CANCELED')");
+            })
+            ->when($customerId, fn ($q) => $q->where('so.customer_id', $customerId));
+
+        if ($itemFiltered) {
+            $openQuery->join('items as it', 'it.id', '=', 'sol.item_id')
+                ->when($categoryIds !== [], fn ($q) => $q->whereIn('it.category_id', $categoryIds))
+                ->when($manufacturer !== '', fn ($q) => $q->where('it.manufacturer', $manufacturer));
+        }
+
+        $openByItem = $openQuery
+            ->groupBy('sol.item_id')
+            ->get([
+                'sol.item_id',
+                DB::raw('SUM(sol.qty_ordered) as open_qty'),
+                DB::raw('SUM(sol.line_total) as open_sales'),
+                DB::raw('COUNT(DISTINCT so.id) as open_orders'),
+            ])
+            ->filter(fn ($r) => (float) $r->open_qty > 0.00001)
+            ->keyBy(fn ($r) => (int) $r->item_id);
+
         // ---- 2) Item master data ----
-        $itemIds = $byItem->pluck('item_id')->map(fn ($v) => (int) $v)->all();
+        $itemIds = array_values(array_unique(array_merge(
+            $byItem->pluck('item_id')->map(fn ($v) => (int) $v)->all(),
+            $openByItem->keys()->map(fn ($v) => (int) $v)->all(),
+        )));
 
         $itemQuery = Item::query()
             ->with(['category:id,name'])
@@ -175,15 +213,16 @@ class ItemVelocityReport
 
         foreach ($items as $id => $item) {
             $a = $agg->get((int) $id);
-            $rows->push(self::row($a, $item, $days));
+            $rows->push(self::row($a, $item, $days, $openByItem->get((int) $id)));
         }
         foreach ($byCode as $a) {
             $rows->push(self::row($a, null, $days));
         }
 
-        // Returns net against sales — qty <= 0 is not a sale (hide unless includeNoSales).
+        // Returns net against sales — qty <= 0 is not a sale. Items with only
+        // not-invoiced orders stay visible (hide the rest unless includeNoSales).
         if (! $includeNoSales) {
-            $rows = $rows->filter(fn ($r) => (float) ($r['qty'] ?? 0) > 0)->values();
+            $rows = $rows->filter(fn ($r) => (float) ($r['qty'] ?? 0) > 0 || (float) ($r['open_qty'] ?? 0) > 0)->values();
         }
 
         // ---- 4) Rank + ABC class ----
@@ -251,6 +290,9 @@ class ItemVelocityReport
                 'sales' => $totalSales,
                 'orders' => (int) (clone $base)->distinct()->count('inv.id'),
                 'avg_day' => $totalQty / $days,
+                'open_qty' => (float) $rows->sum('open_qty'),
+                'open_sales' => (float) $rows->sum('open_sales'),
+                'open_orders' => (int) $openByItem->sum('open_orders'),
                 'low_supply' => $rows->filter(fn ($r) => $r['days_supply'] !== null && $r['days_supply'] < 14)->count(),
                 'by_class' => $byClass,
                 'basis' => $basis,
@@ -261,7 +303,7 @@ class ItemVelocityReport
     /**
      * @return array<string, mixed>
      */
-    protected static function row(?object $a, ?Item $item, int $days): array
+    protected static function row(?object $a, ?Item $item, int $days, ?object $open = null): array
     {
         $qty = (float) ($a->qty ?? 0);
         $avgDay = $qty / $days;
@@ -280,6 +322,9 @@ class ItemVelocityReport
             'qty' => $qty,
             'qty_shipped' => (float) ($a->qty_shipped ?? 0),
             'sales' => (float) ($a->sales ?? 0),
+            'open_qty' => (float) ($open->open_qty ?? 0),
+            'open_sales' => (float) ($open->open_sales ?? 0),
+            'open_orders' => (int) ($open->open_orders ?? 0),
             'avg_price' => $qty > 0 ? (float) ($a->sales ?? 0) / $qty : 0.0,
             'avg_day' => $avgDay,
             'avg_week' => $avgDay * 7,

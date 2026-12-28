@@ -34,6 +34,51 @@ class TobaccoItemTest extends TestCase
         $this->assertTrue(TobaccoItem::matchesProduct($item, 'otp'));
     }
 
+    public function test_cigar_names_split_little_filtered_and_premium(): void
+    {
+        $little = $this->cigar('SENECA LITTLE CIGAR GRAPE', 'Pipe Tobacco');
+        $this->assertSame('little_cigar', TobaccoItem::kind($little));
+
+        $filtered = $this->cigar('SANTA FE CHERRY FILTER CIGAR');
+        $this->assertSame('filtered_cigar', TobaccoItem::kind($filtered));
+
+        $premium = $this->cigar('MONT CLASSIC TORO 52X6 20CT');
+        $this->assertSame('pc1', TobaccoItem::kind($premium));
+        $this->assertTrue(TobaccoItem::matchesProduct($premium, 'otp'));
+
+        $cuban = $this->item([
+            'description' => 'CUBAN ROUNDS CHURCHILL NATURAL  8/3PK',
+            'state_reporting' => true,
+        ]);
+        $cuban->setRelation('category', new Category(['name' => 'Tobacco']));
+        $cuban->setRelation('subcategory', new Subcategory(['name' => 'Moist Snuff/Hard Snuff']));
+        $this->assertSame('pc1', TobaccoItem::kind($cuban));
+
+        $dutch = $this->cigar('DUTCH MASTER CORONA HONEY 24/5/4PK');
+        $this->assertSame('cigarillo', TobaccoItem::kind($dutch));
+
+        $machine = $this->cigar('LITTLE & WILD CLASSIC  2/.92 15 CT');
+        $this->assertSame('cigarillo', TobaccoItem::kind($machine));
+
+        $tube = $this->item(['description' => 'BUGLER FILTER CIG. TUBE 200']);
+        $tube->setRelation('category', new Category(['name' => 'PAPER & TUBE']));
+        $tube->setRelation('subcategory', new Subcategory(['name' => 'TUBE']));
+        $this->assertSame('ryo', TobaccoItem::kind($tube));
+    }
+
+    private function cigar(string $description, string $subcategory = 'Cigars'): Item
+    {
+        $item = $this->item([
+            'description' => $description,
+            'state_reporting' => true,
+            'msa_reporting' => true,
+        ]);
+        $item->setRelation('category', new Category(['name' => 'Tobacco']));
+        $item->setRelation('subcategory', new Subcategory(['name' => $subcategory]));
+
+        return $item;
+    }
+
     public function test_candy_is_not_tobacco(): void
     {
         $item = $this->item();
@@ -68,6 +113,12 @@ class TobaccoItemTest extends TestCase
         $otp->setRelation('category', new Category(['name' => 'Tobacco']));
         $otp->setRelation('subcategory', new Subcategory(['name' => 'Cigars']));
         $this->assertSame('otp', TobaccoItem::suggestedFormType($otp));
+
+        $little = $this->item(['description' => 'SWISHER LITTLE REG CIG 30/10PK']);
+        $little->setRelation('category', new Category(['name' => 'Tobacco']));
+        $little->setRelation('subcategory', new Subcategory(['name' => 'Cigars']));
+        $this->assertSame('little_cigar', TobaccoItem::kind($little));
+        $this->assertSame('little_cigar', TobaccoItem::suggestedFormType($little));
 
         $candy = $this->item();
         $candy->setRelation('category', new Category(['name' => 'Candy']));

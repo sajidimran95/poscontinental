@@ -328,6 +328,7 @@ new #[Layout('layouts.app'), Title('Item Velocity Report')] class extends Compon
                         <div class="ivr-kpi"><span class="ivr-kpi-lbl">Qty Sold</span><span class="ivr-kpi-val">{{ $qty($summary['qty']) }}</span></div>
                         <div class="ivr-kpi"><span class="ivr-kpi-lbl">Sales</span><span class="ivr-kpi-val">{{ $money($summary['sales']) }}</span></div>
                         <div class="ivr-kpi"><span class="ivr-kpi-lbl">Orders</span><span class="ivr-kpi-val">{{ number_format($summary['orders']) }}</span></div>
+                        <div class="ivr-kpi" title="Sales orders in this period with no invoice yet"><span class="ivr-kpi-lbl">Not Invoiced</span><span class="ivr-kpi-val">{{ $qty($summary['open_qty'] ?? 0) }} · {{ number_format($summary['open_orders'] ?? 0) }} SO</span></div>
                         <div class="ivr-kpi"><span class="ivr-kpi-lbl">Avg Qty / Day</span><span class="ivr-kpi-val">{{ $qty($summary['avg_day']) }}</span></div>
                         <div class="ivr-kpi"><span class="ivr-kpi-lbl">Low Supply (&lt;14d)</span><span class="ivr-kpi-val" style="color:#b91c1c">{{ number_format($summary['low_supply']) }}</span></div>
                     </div>
@@ -356,6 +357,8 @@ new #[Layout('layouts.app'), Title('Item Velocity Report')] class extends Compon
                             <col style="width:52px" />   {{-- Cust --}}
                             <col style="width:82px" />   {{-- Qty --}}
                             <col style="width:100px" />  {{-- Sales --}}
+                            <col style="width:82px" />   {{-- Not invoiced qty --}}
+                            <col style="width:100px" />  {{-- Not invoiced $ --}}
                             <col style="width:68px" />   {{-- Avg/Day --}}
                             <col style="width:74px" />   {{-- Avg/Week --}}
                             <col style="width:80px" />   {{-- Avg/Month --}}
@@ -374,6 +377,8 @@ new #[Layout('layouts.app'), Title('Item Velocity Report')] class extends Compon
                                 <th class="col-num">Cust.</th>
                                 <th class="col-num">Qty Sold</th>
                                 <th class="col-num">Sales $</th>
+                                <th class="col-num" title="Qty on sales orders in this period that are not invoiced yet. Not counted in Qty Sold or velocity.">Not Inv. Qty</th>
+                                <th class="col-num" title="Value of sales orders in this period that are not invoiced yet">Not Inv. $</th>
                                 <th class="col-num">Avg/Day</th>
                                 <th class="col-num">Avg/Week</th>
                                 <th class="col-num">Avg/Month</th>
@@ -405,6 +410,8 @@ new #[Layout('layouts.app'), Title('Item Velocity Report')] class extends Compon
                                     <td class="col-num">{{ number_format($r['customers']) }}</td>
                                     <td class="col-num"><strong>{{ $qty($r['qty']) }}</strong></td>
                                     <td class="col-num">{{ $money($r['sales']) }}</td>
+                                    <td class="col-num">{{ ($r['open_qty'] ?? 0) > 0 ? $qty($r['open_qty']) : '—' }}</td>
+                                    <td class="col-num">{{ ($r['open_sales'] ?? 0) > 0 ? $money($r['open_sales']) : '—' }}</td>
                                     <td class="col-num">{{ $qty($r['avg_day']) }}</td>
                                     <td class="col-num">{{ $qty($r['avg_week']) }}</td>
                                     <td class="col-num">{{ $qty($r['avg_month']) }}</td>
@@ -420,7 +427,7 @@ new #[Layout('layouts.app'), Title('Item Velocity Report')] class extends Compon
                                     <td class="ivr-nowrap"><span class="ivr-badge ivr-cls-{{ $r['class'] }}">{{ $r['class'] }} · {{ $classLabels[$r['class']] }}</span></td>
                                 </tr>
                             @empty
-                                <tr><td colspan="15" class="sbr-empty">No items found for the selected criteria.</td></tr>
+                                <tr><td colspan="17" class="sbr-empty">No items found for the selected criteria.</td></tr>
                             @endforelse
                             @if ($rows->isNotEmpty())
                                 <tr class="sbr-totals-row sbr-grand-row">
@@ -429,6 +436,8 @@ new #[Layout('layouts.app'), Title('Item Velocity Report')] class extends Compon
                                     <td></td>
                                     <td class="col-num">{{ $qty($summary['qty']) }}</td>
                                     <td class="col-num">{{ $money($summary['sales']) }}</td>
+                                    <td class="col-num">{{ $qty($summary['open_qty'] ?? 0) }}</td>
+                                    <td class="col-num">{{ $money($summary['open_sales'] ?? 0) }}</td>
                                     <td class="col-num">{{ $qty($summary['avg_day']) }}</td>
                                     <td class="col-num">{{ $qty($summary['avg_day'] * 7) }}</td>
                                     <td class="col-num">{{ $qty($summary['avg_day'] * 30) }}</td>
@@ -441,7 +450,7 @@ new #[Layout('layouts.app'), Title('Item Velocity Report')] class extends Compon
                     <div class="ivr-sub" style="margin-top:0.8rem">
                         Velocity: <strong>A</strong> = top 80% of {{ $summary['basis'] === 'sales' ? 'sales $' : 'qty' }},
                         <strong>B</strong> = next 15%, <strong>C</strong> = last 5%, <strong>No Sale</strong> = nothing sold in the period.
-                        Days Supply = On Hand ÷ Avg/Day. Void / cancelled orders are excluded.
+                        Days Supply = On Hand ÷ Avg/Day. Not Inv. = sales orders dated in the period with no invoice yet; they are not in Qty Sold or velocity. Void / cancelled orders are excluded.
                     </div>
                 </div>
             @else

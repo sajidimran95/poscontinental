@@ -53,6 +53,9 @@ class ItemVelocityExport
             ['Qty Sold', 'qty', 'qty', 11],
             ['Qty Shipped', 'qty_shipped', 'qty', 11],
             ['Sales $', 'sales', 'money', 13],
+            ['Not Invoiced Qty', 'open_qty', 'qty', 12],
+            ['Not Invoiced $', 'open_sales', 'money', 13],
+            ['Not Invoiced SOs', 'open_orders', 'int', 11],
             ['Avg Price', 'avg_price', 'money', 11],
             ['Avg / Day', 'avg_day', 'qty', 10],
             ['Avg / Week', 'avg_week', 'qty', 11],
@@ -154,6 +157,7 @@ class ItemVelocityExport
             ['Qty Sold', (float) $summary['qty'], '#,##0.00'],
             ['Sales $', (float) $summary['sales'], '"$"#,##0.00'],
             ['Orders', (int) $summary['orders'], '#,##0'],
+            ['Not Invoiced Qty', (float) ($summary['open_qty'] ?? 0), '#,##0.00'],
             ['Avg Qty / Day', (float) $summary['avg_day'], '#,##0.00'],
             ['Fast (A) Items', (int) ($summary['by_class']['A']['items'] ?? 0), '#,##0'],
             ['Low Supply (<14d)', (int) $summary['low_supply'], '#,##0'],
@@ -249,7 +253,7 @@ class ItemVelocityExport
                 if (in_array($key, ['orders', 'customers'], true)) {
                     continue; // distinct counts don't add up across items
                 }
-                if (in_array($key, ['qty', 'qty_shipped', 'sales', 'avg_day', 'avg_week', 'avg_month', 'share'], true)) {
+                if (in_array($key, ['qty', 'qty_shipped', 'sales', 'open_qty', 'open_sales', 'avg_day', 'avg_week', 'avg_month', 'share'], true)) {
                     $sheet->setCellValue("{$col}{$r}", "=SUBTOTAL(9,{$col}{$first}:{$col}{$lastData})");
                     $sheet->getStyle("{$col}{$r}")->getNumberFormat()->setFormatCode(self::format($type));
                 }

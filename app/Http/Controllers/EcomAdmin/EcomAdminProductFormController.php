@@ -53,6 +53,8 @@ class EcomAdminProductFormController extends EcomAdminController
         'cigarettes' => 'Cigarettes',
         'otp' => 'OTP',
         'pc1' => 'Premium Cigar (PC1)',
+        'little_cigar' => 'Little Cigar',
+        'filtered_cigar' => 'Filtered Cigar',
         'ryo' => 'RYO',
     ];
 

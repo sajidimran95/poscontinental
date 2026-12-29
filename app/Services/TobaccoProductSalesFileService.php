@@ -71,6 +71,11 @@ class TobaccoProductSalesFileService
         $periodYmd = $this->ymd($periodEnd) ?: now()->format('Ymd');
         $fileYmd = now()->format('Ymd');
         $license = $this->licenseDigits($company, $product);
+        // Lines are read from the sales order, so an order with two invoices must count once.
+        $invoices = $invoices
+            ->reject(fn (Invoice $invoice) => $invoice->isVoid())
+            ->unique(fn (Invoice $invoice) => $invoice->salesOrder?->id ?? spl_object_id($invoice))
+            ->values();
         $customers = $this->collectCustomerSalesFromInvoices($invoices, $product);
         $this->weekEnd = $this->parseDay($periodEnd) ?? Carbon::today();
         $this->changeAfterWeekEnd = null;

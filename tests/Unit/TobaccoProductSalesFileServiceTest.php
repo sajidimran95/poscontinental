@@ -10,6 +10,8 @@ use App\Models\Item;
 use App\Models\SalesOrder;
 use App\Models\SalesOrderLine;
 use App\Services\TobaccoProductSalesFileService;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 class TobaccoProductSalesFileServiceTest extends TestCase
@@ -277,7 +279,7 @@ class TobaccoProductSalesFileServiceTest extends TestCase
         $this->assertNull(collect(preg_split("/\r\n|\n/", $file))->first(fn ($line) => str_starts_with($line, 'PUR')));
     }
 
-    public function test_returns_are_netted_out_of_msa_sales_qty(): void
+    public function test_full_return_is_reported_separately_from_sales(): void
     {
         $item = new Item([
             'item_code' => '2149',
@@ -323,10 +325,12 @@ class TobaccoProductSalesFileServiceTest extends TestCase
         );
 
         $purs = collect(preg_split("/\r\n|\n/", $file))->filter(fn ($line) => str_starts_with($line, 'PUR'));
-        $this->assertTrue($purs->isEmpty(), 'Fully returned sale must not appear as MSA PUR sales qty');
+        $this->assertFalse($purs->isEmpty());
+        $this->assertGreaterThan(0, $purs->sum(fn ($line) => (int) substr($line, 105, 11)), 'Sales must stay gross');
+        $this->assertLessThan(0, $purs->sum(fn ($line) => (int) substr($line, -11)), 'Returns go in 005');
     }
 
-    public function test_partial_return_leaves_net_sales_qty_on_msa(): void
+    public function test_partial_return_keeps_gross_sales_qty(): void
     {
         $item = new Item([
             'item_code' => 'HAV1',
@@ -374,11 +378,13 @@ class TobaccoProductSalesFileServiceTest extends TestCase
 
         $pur = collect(preg_split("/\r\n|\n/", $file))->first(fn ($line) => str_starts_with($line, 'PUR'));
         $this->assertNotNull($pur);
-        // 001 qty field: 3 sold - 1 return = 2
-        $this->assertSame('00000000002', substr($pur, 105, 11));
+        // 001 = 3 sold, 005 = 1 returned (the return may sit on its own dated PUR)
+        $purs = collect(preg_split("/\r\n|\n/", $file))->filter(fn ($line) => str_starts_with($line, 'PUR'));
+        $this->assertSame(3, $purs->sum(fn ($line) => (int) substr($line, 105, 11)));
+        $this->assertSame(-1, $purs->sum(fn ($line) => (int) substr($line, -11)));
     }
 
-    public function test_return_without_in_period_sale_is_omitted_from_msa(): void
+    public function test_return_without_in_period_sale_is_still_reported(): void
     {
         $item = new Item([
             'item_code' => 'RET1',
@@ -417,7 +423,28 @@ class TobaccoProductSalesFileServiceTest extends TestCase
         );
 
         $pur = collect(preg_split("/\r\n|\n/", $file))->first(fn ($line) => str_starts_with($line, 'PUR'));
-        $this->assertNull($pur, 'MSA is sales-only — return with no in-period sale must be omitted');
+        $this->assertNotNull($pur);
+        $this->assertSame('00000000000', substr($pur, 105, 11));
+        $this->assertStringStartsWith('-', substr($pur, -11));
+    }
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Schema::create('items', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('company_id')->default(0);
+            $table->string('item_code')->nullable();
+            $table->boolean('msa_reporting')->default(false);
+        });
+        Schema::create('item_upcs', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('item_id');
+            $table->string('upc')->nullable();
+            $table->boolean('is_primary')->default(false);
+            $table->integer('sort_order')->default(0);
+        });
     }
 
     public function test_void_invoice_is_excluded_from_tob_file(): void

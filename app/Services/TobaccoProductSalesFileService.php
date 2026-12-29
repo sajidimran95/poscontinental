@@ -70,6 +70,11 @@ class TobaccoProductSalesFileService
         $periodYmd = $this->ymd($periodEnd) ?: now()->format('Ymd');
         $fileYmd = now()->format('Ymd');
         $license = $this->licenseDigits($company, $product);
+        // Lines are read from the sales order, so an order with two invoices must count once.
+        $invoices = $invoices
+            ->reject(fn (Invoice $invoice) => $invoice->isVoid())
+            ->unique(fn (Invoice $invoice) => $invoice->salesOrder?->id ?? spl_object_id($invoice))
+            ->values();
         $customers = $this->collectCustomerSalesFromInvoices($invoices, $product);
         $this->weekEnd = $this->parseDay($periodEnd) ?? Carbon::today();
         $this->changeAfterWeekEnd = null;
@@ -98,8 +103,7 @@ class TobaccoProductSalesFileService
             $customerPurLines = [];
 
             // One PUR per customer + product code + date (MSA rejects duplicate keys).
-            // MSA is sales-only: returns reduce that customer's in-period sales (FIFO);
-            // leftover / return-only qty is omitted (never written as sale or return).
+            // As Nashville: sales go in 001/002 and returns go separately in 005; never netted.
             $grouped = [];
             foreach ($bucket['lines'] as $sale) {
                 /** @var Item $item */
@@ -108,61 +112,32 @@ class TobaccoProductSalesFileService
                 $code14 = $this->skuCode14($item);
                 $key = $code14.'|'.$sale['date'];
                 if (! isset($grouped[$key])) {
-                    $grouped[$key] = ['code' => $code14, 'date' => $sale['date'], 'qty' => 0.0, 'amount' => 0.0];
+                    $grouped[$key] = ['code' => $code14, 'date' => $sale['date'], 'qty' => 0.0, 'amount' => 0.0, 'returns' => 0.0];
                 }
-                $grouped[$key]['qty'] += (float) $sale['qty'];
-                $grouped[$key]['amount'] += (float) $sale['amount'];
-            }
-
-            // Apply returns against that customer's in-period sales of the same product (FIFO).
-            // MSA is sales-only: leftover returns (no matching sale in period) are dropped —
-            // they are not written to PUR sales or returns fields.
-            $byCode = [];
-            foreach ($grouped as $row) {
-                $byCode[$row['code']][] = $row;
-            }
-            $grouped = [];
-            foreach ($byCode as $code14 => $rows) {
-                usort($rows, fn ($a, $b) => strcmp($a['date'], $b['date']));
-                $returnPool = 0.0;
-                foreach ($rows as $row) {
-                    if ($row['qty'] < 0) {
-                        $returnPool += abs($row['qty']);
-                    }
+                if ($sale['qty'] < 0) {
+                    $grouped[$key]['returns'] += abs((float) $sale['qty']);
+                } else {
+                    $grouped[$key]['qty'] += (float) $sale['qty'];
+                    $grouped[$key]['amount'] += (float) $sale['amount'];
                 }
-                foreach ($rows as $row) {
-                    if ($row['qty'] <= 0) {
-                        continue;
-                    }
-                    $take = min($row['qty'], $returnPool);
-                    $row['qty'] -= $take;
-                    $returnPool -= $take;
-                    if ($row['amount'] > 0 && ($row['qty'] + $take) > 0) {
-                        $row['amount'] *= $row['qty'] / ($row['qty'] + $take);
-                    } else {
-                        $row['amount'] = max(0.0, $row['amount']);
-                    }
-                    if ($row['qty'] > 0.00001) {
-                        $grouped[$code14.'|'.$row['date']] = $row;
-                    }
-                }
-                // $returnPool leftover intentionally ignored — not a sale for this period.
             }
             ksort($grouped);
 
             foreach ($grouped as $sale) {
                 $qtyInt = (int) round($sale['qty']);
-                if ($qtyInt <= 0) {
+                $returnInt = (int) round($sale['returns']);
+                if ($qtyInt <= 0 && $returnInt <= 0) {
                     continue;
                 }
                 $cents = max(0, (int) round($sale['amount'] * 100));
-                $customerPurLines[] = $this->pur($custNo, $shipNo, $extNo, $sale['code'], $sale['date'], $qtyInt, $cents, 0);
+                $customerPurLines[] = $this->pur($custNo, $shipNo, $extNo, $sale['code'], $sale['date'], $qtyInt, $cents, $returnInt);
                 $usedCodes[$sale['code']] = true;
                 $purCount++;
                 $totalQty += $qtyInt;
+                $totalReturns += $returnInt;
             }
 
-            // A store with no remaining sales (returns only) gets no SID either.
+            // A store with no sale or return lines gets no SID.
             if ($customerPurLines === []) {
                 $sidCount--;
                 continue;
@@ -1427,7 +1402,7 @@ class TobaccoProductSalesFileService
     }
 
     /**
-     * PUR — 158 chars. 001 qty, 002 dollars, 004 saleable returns, 005 filler.
+     * PUR — 158 chars. 001 qty, 002 dollars, 004 saleable returns, 005 unsaleable returns (negative).
      */
     protected function pur(
         string $custNo,

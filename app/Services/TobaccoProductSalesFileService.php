@@ -146,7 +146,7 @@ class TobaccoProductSalesFileService
         // BID: one record per SKU on a PUR (S2013, F2007) ...
         ksort($usedCodes, SORT_STRING);
         $bidCount = 0;
-        $totalOnHand = 0;
+        $totalOnHand = 0.0;
         foreach (array_keys($usedCodes) as $code14) {
             $code14 = (string) $code14;
             $meta = $bidMap[$code14] ?? null;
@@ -154,7 +154,7 @@ class TobaccoProductSalesFileService
                 continue;
             }
             $lines[] = $this->bid($this->itemCode14($meta['item']), $meta['item'], $companyState, $meta['onHand'], $code14);
-            $totalOnHand += max(0, (int) $meta['onHand']);
+            $totalOnHand += max(0.0, round((float) $meta['onHand'], 2));
             $bidCount++;
         }
 
@@ -172,12 +172,12 @@ class TobaccoProductSalesFileService
             if (! isset($others[$sku])) {
                 $others[$sku] = ['item' => $item, 'onHand' => 0];
             }
-            $others[$sku]['onHand'] += max(0, $this->onHandAtWeekEnd($item));
+            $others[$sku]['onHand'] += max(0.0, $this->onHandAtWeekEnd($item));
         }
         ksort($others, SORT_STRING);
         foreach ($others as $sku => $meta) {
             $lines[] = $this->bid($this->itemCode14($meta['item']), $meta['item'], $companyState, $meta['onHand'], (string) $sku);
-            $totalOnHand += max(0, (int) $meta['onHand']);
+            $totalOnHand += max(0.0, round((float) $meta['onHand'], 2));
             $bidCount++;
         }
 
@@ -717,11 +717,11 @@ class TobaccoProductSalesFileService
      * Stock at the end of the reported week, as Nashville sends it:
      * today's on hand minus every inventory journal change dated after the week end.
      */
-    protected function onHandAtWeekEnd(Item $item): int
+    protected function onHandAtWeekEnd(Item $item): float
     {
         $current = (float) ($item->quantity_in_stock ?? 0);
         if (! $this->weekEnd || $this->weekEnd->isToday() || $this->weekEnd->isFuture()) {
-            return max(0, (int) round($current));
+            return max(0.0, round($current, 2));
         }
 
         if ($this->changeAfterWeekEnd === null) {
@@ -740,7 +740,8 @@ class TobaccoProductSalesFileService
 
         $after = (float) ($this->changeAfterWeekEnd[(int) $item->id] ?? 0);
 
-        return max(0, (int) round($current - $after));
+        // Real number (1.5 cartons stays 1.5), as the MSA spec asks for inventory.
+        return max(0.0, round($current - $after, 2));
     }
 
     protected function onHandQty(Item $item): int
@@ -842,12 +843,25 @@ class TobaccoProductSalesFileService
         }
 
         $claims = [];
-        $rows = DB::table('items')->where('company_id', $companyId)->orderBy('id')->get(['id', 'item_code']);
+        $legacyOwner = [];
+        $rows = DB::table('items')->where('company_id', $companyId)->orderBy('id')->get(['id', 'item_code', 'description']);
         foreach ($rows as $row) {
             $key = $this->skuKey((string) $row->item_code);
-            if ($key !== null && ! isset($claims[$key])) {
+            if ($key === null) {
+                continue;
+            }
+            if (! isset($claims[$key])) {
                 $claims[$key] = (int) $row->id;
             }
+            // Two items on one SKU: the one that is the old approved product for that SKU keeps it
+            // (MSA / manufacturers already have it mapped), not simply the oldest item.
+            $legacy = MsaLegacy::item(str_pad($key, 14, '0', STR_PAD_LEFT));
+            if ($legacy && ! isset($legacyOwner[$key]) && MsaLegacy::sameProduct($legacy['desc'], (string) $row->description)) {
+                $legacyOwner[$key] = (int) $row->id;
+            }
+        }
+        foreach ($legacyOwner as $key => $id) {
+            $claims[$key] = $id;
         }
 
         return $this->skuClaimsCache[$companyId] = $claims;
@@ -1124,7 +1138,7 @@ class TobaccoProductSalesFileService
         ], self::HID_LEN);
     }
 
-    protected function bid(string $code14, Item $item, string $companyState, int $onHand = 0, ?string $sku14 = null): string
+    protected function bid(string $code14, Item $item, string $companyState, float $onHand = 0, ?string $sku14 = null): string
     {
         $sku14 = $sku14 ?? $code14;
         $legacy = MsaLegacy::item(str_pad($sku14, 14, '0', STR_PAD_LEFT));

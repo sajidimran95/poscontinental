@@ -1156,8 +1156,21 @@ class TobaccoProductSalesFileService
         $promo = $this->promoDetails($item);
         $promoDesc = $promo['flag'] ? $promo['description'] : '';
 
-        $customUnit = (int) ($item->tobacco_stick_count ?: 0);
-        $unitSize = $legacy && $customUnit <= 0 ? (int) $legacy['unit'] : $this->itemsPerSellingUnit($item);
+        // Items per selling unit, in this order:
+        // 1) Stick Count typed on the item, 2) Base Count (the old system's stick count, migrated),
+        // 3) what the old approved file sent, 4) worked out from the name.
+        $stickCount = (int) round((float) ($item->tobacco_stick_count ?: 0));
+        $baseCount = (int) round((float) ($item->manu_base_count ?: 0));
+        $customUnit = $stickCount > 0 ? $stickCount : $baseCount;
+        if ($stickCount > 0) {
+            $unitSize = $stickCount;
+        } elseif ($baseCount > 0) {
+            $unitSize = $baseCount;
+        } elseif ($legacy) {
+            $unitSize = (int) $legacy['unit'];
+        } else {
+            $unitSize = $this->itemsPerSellingUnit($item);
+        }
 
         if ($legacy) {
             // Exactly what MSA / the manufacturers already have on file for this SKU.

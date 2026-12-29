@@ -6,6 +6,7 @@ use App\Models\Company;
 use App\Models\Customer;
 use App\Models\Invoice;
 use App\Models\Item;
+use App\Support\MsaLegacy;
 use App\Support\TobaccoItem;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
@@ -86,83 +87,49 @@ class TobaccoProductSalesFileService
         $usedCodes = [];
 
         $purCount = 0;
-        $totalQty = 0;
-        $totalReturns = 0;
         $sidCount = 0;
         $usedSid = [];
 
+        $totalDollars = 0.0;
+        $totalQty = 0.0;
+        $totalReturns = 0.0;
+
         foreach ($this->sidOrder($customers) as $bucket) {
             $sidCount++;
-            [$custNo, $shipNo, $extNo] = $this->uniqueSidKeys($bucket['customer'], $sidCount, $usedSid);
-            $sidLine = $this->sid($custNo, $shipNo, $extNo, $bucket['customer'], $company);
+            [$custNo, $shipNo] = $this->uniqueSidKeys($bucket['customer'], $sidCount, $usedSid);
+            $sidLine = $this->sid($custNo, $shipNo, '', $bucket['customer'], $company);
             $customerPurLines = [];
 
-            // One PUR per customer + product code + date (MSA rejects duplicate keys).
-            // MSA is sales-only: returns reduce that customer's in-period sales (FIFO);
-            // leftover / return-only qty is omitted (never written as sale or return).
+            // As the old approved files: one PUR per store + SKU + invoice. A return is its own
+            // line with negative quantity / dollars, and the returned qty again in measure 004.
             $grouped = [];
             foreach ($bucket['lines'] as $sale) {
-                /** @var Item $item */
-                $item = $sale['item'];
-                // MSA keys a brand on the distributor SKU (our item code), as the old system and Nashville send it.
-                $code14 = $this->skuCode14($item);
-                $key = $code14.'|'.$sale['date'];
+                $code14 = $this->skuCode14($sale['item']);
+                $sign = $sale['qty'] < 0 ? '-' : '+';
+                $key = $code14.'|'.$sale['date'].'|'.$sale['invoice'].'|'.$sign;
                 if (! isset($grouped[$key])) {
-                    $grouped[$key] = ['code' => $code14, 'date' => $sale['date'], 'qty' => 0.0, 'amount' => 0.0];
+                    $grouped[$key] = ['code' => $code14, 'date' => $sale['date'], 'invoice' => $sale['invoice'], 'qty' => 0.0, 'amount' => 0.0];
                 }
                 $grouped[$key]['qty'] += (float) $sale['qty'];
                 $grouped[$key]['amount'] += (float) $sale['amount'];
             }
-
-            // Apply returns against that customer's in-period sales of the same product (FIFO).
-            // MSA is sales-only: leftover returns (no matching sale in period) are dropped —
-            // they are not written to PUR sales or returns fields.
-            $byCode = [];
-            foreach ($grouped as $row) {
-                $byCode[$row['code']][] = $row;
-            }
-            $grouped = [];
-            foreach ($byCode as $code14 => $rows) {
-                usort($rows, fn ($a, $b) => strcmp($a['date'], $b['date']));
-                $returnPool = 0.0;
-                foreach ($rows as $row) {
-                    if ($row['qty'] < 0) {
-                        $returnPool += abs($row['qty']);
-                    }
-                }
-                foreach ($rows as $row) {
-                    if ($row['qty'] <= 0) {
-                        continue;
-                    }
-                    $take = min($row['qty'], $returnPool);
-                    $row['qty'] -= $take;
-                    $returnPool -= $take;
-                    if ($row['amount'] > 0 && ($row['qty'] + $take) > 0) {
-                        $row['amount'] *= $row['qty'] / ($row['qty'] + $take);
-                    } else {
-                        $row['amount'] = max(0.0, $row['amount']);
-                    }
-                    if ($row['qty'] > 0.00001) {
-                        $grouped[$code14.'|'.$row['date']] = $row;
-                    }
-                }
-                // $returnPool leftover intentionally ignored — not a sale for this period.
-            }
-            ksort($grouped);
+            uasort($grouped, fn ($x, $y) => [$x['invoice'], $x['code']] <=> [$y['invoice'], $y['code']]);
 
             foreach ($grouped as $sale) {
-                $qtyInt = (int) round($sale['qty']);
-                if ($qtyInt <= 0) {
+                $qty = round($sale['qty'], 2);
+                if (abs($qty) < 0.005) {
                     continue;
                 }
-                $cents = max(0, (int) round($sale['amount'] * 100));
-                $customerPurLines[] = $this->pur($custNo, $shipNo, $extNo, $sale['code'], $sale['date'], $qtyInt, $cents, 0);
+                $amount = round($sale['amount'], 2);
+                $returnQty = $qty < 0 ? $qty : 0.0;
+                $customerPurLines[] = $this->pur($custNo, $shipNo, $sale['invoice'], $sale['code'], $sale['date'], $qty, $amount, $returnQty);
                 $usedCodes[$sale['code']] = true;
                 $purCount++;
-                $totalQty += $qtyInt;
+                $totalQty += $qty;
+                $totalDollars += $amount;
+                $totalReturns += $returnQty;
             }
 
-            // A store with no remaining sales (returns only) gets no SID either.
             if ($customerPurLines === []) {
                 $sidCount--;
                 continue;
@@ -171,7 +138,7 @@ class TobaccoProductSalesFileService
             array_push($sidPurLines, ...$customerPurLines);
         }
 
-        // BID: exactly one record per product code that appears on a PUR.
+        // BID: one record per SKU on a PUR (S2013, F2007) ...
         ksort($usedCodes, SORT_STRING);
         $bidCount = 0;
         $totalOnHand = 0;
@@ -181,48 +148,37 @@ class TobaccoProductSalesFileService
             if (! $meta) {
                 continue;
             }
-            $totalOnHand += $meta['onHand'];
             $lines[] = $this->bid($this->itemCode14($meta['item']), $meta['item'], $companyState, $meta['onHand'], $code14);
+            $totalOnHand += max(0, (int) $meta['onHand']);
             $bidCount++;
         }
 
-        // As Nashville: every item with MSA Reporting on that has stock at the week end is a
-        // Brand record too, even with no sale this week (MSA tracks inventory for all brands).
-        // An item with 0 stock is only reported when a sale explains it (handled above).
-        $stocked = [];
+        // ... plus, as the old approved files did, every active MSA item even with no sale
+        // this week (stock shown, 0 when none), so MSA keeps every brand on file.
+        $others = [];
         foreach ($this->msaItemsWithStock($company, $product) as $item) {
+            if ($item->is_inactive) {
+                continue;
+            }
             $sku = $this->skuCode14($item);
             if (isset($usedCodes[$sku])) {
                 continue;
             }
-            $onHand = $this->onHandAtWeekEnd($item);
-            if ($onHand <= 0) {
-                continue;
+            if (! isset($others[$sku])) {
+                $others[$sku] = ['item' => $item, 'onHand' => 0];
             }
-            if (! isset($stocked[$sku])) {
-                $stocked[$sku] = ['item' => $item, 'onHand' => 0];
-            }
-            $stocked[$sku]['onHand'] += $onHand;
+            $others[$sku]['onHand'] += max(0, $this->onHandAtWeekEnd($item));
         }
-        ksort($stocked, SORT_STRING);
-        foreach ($stocked as $sku => $meta) {
-            $totalOnHand += $meta['onHand'];
+        ksort($others, SORT_STRING);
+        foreach ($others as $sku => $meta) {
             $lines[] = $this->bid($this->itemCode14($meta['item']), $meta['item'], $companyState, $meta['onHand'], (string) $sku);
+            $totalOnHand += max(0, (int) $meta['onHand']);
             $bidCount++;
         }
 
         array_push($lines, ...$sidPurLines);
 
-        $lines[] = $this->tot(
-            $license,
-            $periodYmd,
-            $bidCount,
-            $sidCount,
-            $purCount,
-            $totalQty,
-            $totalReturns,
-            $totalOnHand
-        );
+        $lines[] = $this->tot($license, $periodYmd, $bidCount, $sidCount, $purCount, $totalQty, $totalDollars, $totalReturns, $totalOnHand);
 
         // One record = one line. Never allow CR/LF inside a field (address, name, desc).
         $lines = array_map(fn (string $line) => str_replace(["\r", "\n"], '', $line), $lines);
@@ -463,6 +419,7 @@ class TobaccoProductSalesFileService
                     'qty' => $qty,
                     'amount' => $amount,
                     'date' => optional($invoice->invoice_date)?->format('Ymd') ?: now()->format('Ymd'),
+                    'invoice' => $this->invoiceNo($invoice),
                 ];
             }
 
@@ -1018,38 +975,29 @@ class TobaccoProductSalesFileService
         return $buckets;
     }
 
-    /**
-     * Customer # + Shipping # + Extension must be unique on every SID (MSA 6032).
-     * One account keeps that number in all three fields. A later store that would
-     * repeat it gets a different extension. Walk-in has no account digits, so it
-     * uses its customer id instead of the file sequence.
-     *
-     * @param  array<string, true>  $used
-     * @return array{0: string, 1: string, 2: string}
-     */
     protected function uniqueSidKeys(?Customer $customer, int $fallbackSeq, array &$used): array
     {
-        $accountDigits = preg_replace('/\D+/', '', (string) ($customer?->customer_id ?? '')) ?: '';
-        $idDigits = (string) ($customer?->id ?: $fallbackSeq);
-        $hasAccount = $accountDigits !== '';
-
-        $custNo = $this->numDigits($hasAccount ? $accountDigits : $idDigits, 8);
-        $shipNo = $custNo;
-        $extNo = $custNo;
-
-        $combo = $custNo.$shipNo.$extNo;
-        if (isset($used[$combo])) {
-            $n = max(1, (int) $idDigits);
-            do {
-                $extNo = $this->numDigits((string) $n, 8);
-                $combo = $custNo.$shipNo.$extNo;
-                $n++;
-            } while (isset($used[$combo]));
+        // Same store number the old (approved) software sent — MSA / Altria / ITG mapped the stores on it.
+        $legacy = MsaLegacy::customer($customer);
+        if ($legacy) {
+            $custNo = $legacy[0];
+        } else {
+            $digits = preg_replace('/\D+/', '', (string) ($customer?->customer_id ?? '')) ?: '';
+            $custNo = $digits !== '' ? ltrim($digits, '0') ?: '0' : '';
+            // A new store must never take an old store's number.
+            if ($custNo === '' || MsaLegacy::isLegacyNumber($custNo) || strlen($custNo) > 8) {
+                $custNo = (string) (90000 + (int) ($customer?->id ?: $fallbackSeq));
+            }
         }
 
-        $used[$combo] = true;
+        $base = $custNo;
+        $n = 1;
+        while (isset($used[$custNo])) {
+            $custNo = substr($base, 0, 6).str_pad((string) $n++, 2, '0', STR_PAD_LEFT);
+        }
+        $used[$custNo] = true;
 
-        return [$custNo, $shipNo, $extNo];
+        return [$custNo, '01', ''];
     }
 
     /**
@@ -1139,34 +1087,30 @@ class TobaccoProductSalesFileService
         return '';
     }
 
-    /**
-     * HID — 337 chars (name32 + location/address90 + city/state/zip).
-     * After version 0002 the approved file always writes 00000004 (not BID count).
-     */
     protected function hid(Company $company, string $license, string $periodYmd, string $fileYmd): string
     {
         $loc = $this->companyLocation($company);
-        $names = $this->contactNames($company);
-        $phone = $this->numDigits(preg_replace('/\D+/', '', $loc['phone']) ?: '0', 10);
-        $fax = $this->numDigits(preg_replace('/\D+/', '', $loc['fax']) ?: '0', 10);
+        $contact = trim(preg_replace('/\s+/', ' ', $this->ascii((string) ($company->contact_name ?: ''))) ?? '');
+        $parts = $contact !== '' ? explode(' ', $contact, 2) : ['Office', ''];
+        $phone = $this->phone10($loc['phone']);
+        $fax = $this->phone10($loc['fax']);
 
         return $this->fields([
             ['HID', 3],
             [$license, 8, '0', STR_PAD_LEFT],
-            ['TOB  W', 6],
+            ['CIGS W', 6],
             [$periodYmd, 8],
-            [$this->upperAscii($loc['name']), self::NAME_LEN],
-            [$this->upperAscii($loc['address']), self::ADDR_LEN],
-            [$this->upperAscii($loc['city']), 25],
+            [$this->ascii($loc['name']), self::NAME_LEN],
+            [$this->ascii($loc['address']), self::ADDR_LEN],
+            [$this->ascii($loc['city']), 25],
             [$this->upperAscii($loc['state']), 2],
-            [$this->zip9($loc['zip']), 9, '0', STR_PAD_RIGHT],
+            [$this->zipSp($loc['zip']), 9],
             ['USA', 3],
-            [$this->upperAscii($names['last']), 20],
-            [$this->upperAscii($names['first']), 20],
-            ['00000', 5, '0', STR_PAD_LEFT],
-            [$phone, 10, '0', STR_PAD_LEFT],
-            ['00000', 5, '0', STR_PAD_LEFT],
-            [$fax, 10, '0', STR_PAD_LEFT],
+            [$parts[0], 20],
+            [$parts[1] ?? '', 25],
+            [$phone, 10],
+            ['', 5],
+            [$fax, 10],
             [strtolower($this->ascii($loc['email'])), 60],
             ['0002', 4],
             [self::HID_FORMAT_ID, 8],
@@ -1175,47 +1119,73 @@ class TobaccoProductSalesFileService
         ], self::HID_LEN);
     }
 
-    /**
-     * BID — 275 chars.
-     * MULTICAT: desc 32–81, promo desc 82–131, items/unit 132–137, promo Y/N 138.
-     * Never write PROMO into NACS. Promo wording stays in columns 82–131 only.
-     */
     protected function bid(string $code14, Item $item, string $companyState, int $onHand = 0, ?string $sku14 = null): string
     {
         $sku14 = $sku14 ?? $code14;
-        // Full item name, as the old system and Nashville send it (MSA matched brands on this text).
-        $rawDesc = trim(preg_replace('/\s+/', ' ', $this->upperAscii((string) ($item->description ?: $item->item_code))) ?? '');
-        $promo = $this->promoDetails($item);
-        $desc = $rawDesc !== '' ? $rawDesc : 'PRODUCT '.$item->item_code;
-        if (strlen($desc) > self::BID_DESC_LEN) {
-            $desc = substr($desc, 0, self::BID_DESC_LEN);
+        $legacy = MsaLegacy::item(str_pad($sku14, 14, '0', STR_PAD_LEFT));
+        if ($legacy && ! MsaLegacy::sameProduct($legacy['desc'], (string) $item->description)) {
+            $legacy = null; // item code was reused for a different product
         }
+
+        $rawDesc = trim(preg_replace('/\s+/', ' ', $this->upperAscii((string) ($item->description ?: $item->item_code))) ?? '');
+        $desc = $rawDesc !== '' ? $rawDesc : 'PRODUCT '.$item->item_code;
+        $promo = $this->promoDetails($item);
         $promoDesc = $promo['flag'] ? $promo['description'] : '';
-        $unitSize = $this->itemsPerSellingUnit($item);
-        $state = $this->upperAscii(substr($companyState ?: 'MI', 0, 2));
+
+        $customUnit = (int) ($item->tobacco_stick_count ?: 0);
+        $unitSize = $legacy && $customUnit <= 0 ? (int) $legacy['unit'] : $this->itemsPerSellingUnit($item);
+
+        if ($legacy) {
+            // Exactly what MSA / the manufacturers already have on file for this SKU.
+            $upc = $legacy['upc'];
+            $cat = $this->specCategory($legacy['cat'], $item);
+            $nacs = $cat === trim($legacy['cat']) || ($cat === '003293' && trim($legacy['cat']) === '3293')
+                ? $legacy['nacs']
+                : (self::NACS4[$cat] ?? '');
+            $uom = $legacy['uom'];
+            $mfg = $legacy['mfg'];
+            $alt = $legacy['alt'];
+        } else {
+            $cat = $this->legacyStyleCategory($item);
+            $nacs = self::NACS4[trim($cat)] ?? '';
+            $uom = $this->uomCode($item, trim($cat));
+            $upc = $this->upcCore($code14);
+            $mfg = '';
+            $alt = '';
+            // MSA spec: wraps/cones = consumer packs per box (25/2PK -> 25), not wraps per pack.
+            if ($customUnit <= 0 && trim($cat) === '003261') {
+                $packs = $this->wrapPackCount((string) $item->description);
+                if ($packs !== null) {
+                    $unitSize = $packs;
+                }
+            }
+        }
 
         return $this->fields([
             ['BID', 3],
-            [$code14, 14, '0', STR_PAD_LEFT], // UPC (GTIN-14)
-            [$sku14, 14, '0', STR_PAD_LEFT],  // distributor SKU = item code
+            [$upc, 14],
+            [$sku14, 14, '0', STR_PAD_LEFT],
             [$desc, self::BID_DESC_LEN],
             [$promoDesc, self::BID_PROMO_DESC_LEN],
-            [$this->num($unitSize, 6), 6, '0', STR_PAD_LEFT],
+            [$this->num($unitSize, 6), 6],
             [$promo['flag'] ? 'Y' : 'N', 1],
-            ['', 6],
-            [$this->nacsCode($item), 6],
+            [$nacs, 6],
+            [$cat, 6],
             ['', 10],
-            ['0', 6, '0', STR_PAD_LEFT],
-            ['', 41],
-            [$state, 2],
-            ['', 32],
-            ['', 6],
+            ['000001', 6],
+            [$uom, 2],
+            ['', 9],
+            [$mfg, 6],
+            ['', 2],
+            [$alt, 62],
             ['003', 3],
-            [$this->num($onHand, 11), 11, '0', STR_PAD_LEFT],
+            [$this->dec(max(0, $onHand), 11), 11],
             ['006', 3],
-            ['0', 11, '0', STR_PAD_LEFT],
+            [$this->dec(0, 11), 11],
         ], self::BID_LEN);
     }
+
+    /** NACS sub-code the old approved files sent next to each MSA category. */
 
     /** Keep product description free of deal text so it cannot shift into promo / size columns. */
     protected function productDescriptionWithoutPromo(string $description, string $promoText): string
@@ -1232,125 +1202,52 @@ class TobaccoProductSalesFileService
         return trim(preg_replace('/\s+/', ' ', $text) ?? $text);
     }
 
-    /**
-     * SID — 551 chars (customer + location bill-to / ship-to).
-     */
     protected function sid(string $custNo, string $shipNo, string $extNo, ?Customer $customer, Company $company): string
     {
         $co = $this->companyLocation($company);
         $ship = $this->customerShipTo($customer);
 
-        $isWalkIn = ! $customer
-            || strtoupper((string) ($customer->customer_id ?? '')) === 'WALKIN'
-            || preg_match('/^\s*walk[\s-]?in\s+customer\s*$/i', (string) ($customer->company_name ?? '')) === 1;
+        $name = $this->ascii((string) ($customer?->company_name ?: $customer?->contact ?: $ship['name'] ?: $co['name']));
+        $addr = $this->ascii(trim((string) ($customer?->address ?: $ship['address'] ?: $customer?->owner_address ?: $co['address'])));
+        $city = $this->ascii(trim((string) ($customer?->city ?: $ship['city'] ?: $customer?->owner_city ?: $co['city'])));
+        $state = $this->upperAscii(substr(trim((string) ($customer?->state ?: $ship['state'] ?: $customer?->owner_state ?: $co['state'])), 0, 2));
+        $zip = $this->zipSp((string) ($customer?->zip_code ?: $ship['zip'] ?: $customer?->owner_zip ?: $co['zip']));
+        $phone = $this->phone10($customer?->telephone, $customer?->mobile, $customer?->telephone2, $ship['phone'], $customer?->owner_telephone);
 
-        $name = $this->upperAscii((string) (
-            $customer?->company_name
-            ?: $customer?->contact
-            ?: $ship['name']
-            ?: 'WALK-IN CUSTOMER'
-        ));
-
-        $addr = $this->upperAscii(trim((string) (
-            $customer?->address
-            ?: $ship['address']
-            ?: $customer?->owner_address
-            ?: ''
-        )));
-        $city = $this->upperAscii(trim((string) (
-            $customer?->city
-            ?: $ship['city']
-            ?: $customer?->owner_city
-            ?: ''
-        )));
-        $state = $this->upperAscii(substr(trim((string) (
-            $customer?->state
-            ?: $ship['state']
-            ?: $customer?->owner_state
-            ?: ''
-        )), 0, 2));
-        $zip = $this->zip9((string) (
-            $customer?->zip_code
-            ?: $ship['zip']
-            ?: $customer?->owner_zip
-            ?: ''
-        ));
-        $phone = $this->phone10(
-            $customer?->telephone,
-            $customer?->mobile,
-            $customer?->telephone2,
-            $ship['phone'],
-            $customer?->owner_telephone
-        );
-
-        if ($isWalkIn) {
-            $name = $this->upperAscii($name !== '' && $name !== 'WALK-IN CUSTOMER' ? $name : $co['name']);
-            $addr = $this->upperAscii($addr !== '' ? $addr : $co['address']);
-            $city = $this->upperAscii($city !== '' ? $city : $co['city']);
-            $state = $this->upperAscii($state !== '' ? $state : $co['state']);
-            $zip = $zip !== $this->zip9('') ? $zip : $this->zip9($co['zip']);
-            $phone = $phone !== str_repeat(' ', 10)
-                ? $phone
-                : $this->phone10($co['phone']);
-            $name2 = $this->upperAscii($co['name']);
-            $addr2 = $this->upperAscii($co['address']);
-            $city2 = $this->upperAscii($co['city']);
-            $state2 = $this->upperAscii($co['state']);
-            $zip2 = $this->zip9($co['zip']);
-            $phone2 = $this->phone10($co['phone']);
-            $accountYn = 'YN';
-            $shipFlag = ' N';
-        } else {
-            $name2 = $name;
-            $addr2 = $addr;
-            $city2 = $city;
-            $state2 = $state;
-            $zip2 = $zip;
-            $phone2 = $phone;
-            $accountYn = 'NN';
-            $shipFlag = ' Y';
-        }
-
-        $typeLabel = 'RETAIL';
-        $acctType = $this->upperAscii((string) ($customer?->account_type ?? ''));
-        if (str_contains($acctType, 'DISTRIB') || str_contains($acctType, 'WHOLE') || str_contains($name, 'DISTRIBUTOR')) {
-            $typeLabel = 'DISTRIBUTOR';
-        }
-        if ($isWalkIn) {
-            $typeLabel = 'RETAIL';
-        }
+        $legacy = MsaLegacy::customer($customer);
+        $type = $legacy[1] ?? 'Retail';
 
         return $this->fields([
             ['SID', 3],
-            [$custNo, 8, '0', STR_PAD_LEFT],
-            [$shipNo, 8, '0', STR_PAD_LEFT],
-            [$extNo, 8, '0', STR_PAD_LEFT],
+            [$custNo, 8],
+            [$shipNo, 16],
             [$name, self::NAME_LEN],
-            [$shipNo, 8, '0', STR_PAD_LEFT],
+            ['', 8],
             [$addr, self::ADDR_LEN],
             [$city, 25],
             [$state, 2],
-            [$zip, 9, '0', STR_PAD_RIGHT],
+            [$zip, 9],
             ['USA', 3],
             [$state, 2],
             ['', 3],
             [$phone, 10],
-            [$typeLabel, 20],
-            ['0', 7, '0', STR_PAD_LEFT],
-            [$accountYn, 2],
-            ['', 66],
-            [$name2, self::NAME_LEN],
-            [$addr2, self::ADDR_LEN],
-            [$city2, 25],
-            [$state2, 2],
-            [$zip2, 9, '0', STR_PAD_RIGHT],
+            [$type, 20],
+            ['', 7],
+            ['N', 1],
+            ['', 19],
+            [$custNo, 8],
+            ['', 40],
+            [$name, self::NAME_LEN],
+            [$addr, self::ADDR_LEN],
+            [$city, 25],
+            [$state, 2],
+            [$zip, 9],
             ['USA', 3],
             ['', 5],
-            [$phone2, 10],
-            ['0', 14, '0', STR_PAD_LEFT],
-            [$shipFlag, 2],
-            ['', 41],
-            ['0', 11, '0', STR_PAD_LEFT],
+            [$phone, 10],
+            ['', 15],
+            ['Y', 1],
+            ['', 53],
         ], self::SID_LEN);
     }
 
@@ -1426,71 +1323,67 @@ class TobaccoProductSalesFileService
         ];
     }
 
-    /**
-     * PUR — 158 chars. 001 qty, 002 dollars, 004 saleable returns, 005 filler.
-     */
     protected function pur(
         string $custNo,
         string $shipNo,
-        string $extNo,
+        string $invoiceNo,
         string $productKey,
         string $saleDateYmd,
-        int $qty,
-        int $cents,
-        int $returns = 0
+        float $qty,
+        float $amount,
+        float $returnQty = 0.0
     ): string {
         return $this->fields([
             ['PUR', 3],
-            [$custNo, 8, '0', STR_PAD_LEFT],
-            [$shipNo, 8, '0', STR_PAD_LEFT],
-            [$extNo, 8, '0', STR_PAD_LEFT],
+            [$custNo, 8],
+            [$shipNo, 16],
             [$productKey, 14, '0', STR_PAD_LEFT],
-            ['', 33],
+            ['', 3],
+            [$invoiceNo, 30],
             [$saleDateYmd, 8],
             ['', 20],
             ['001', 3],
-            [$this->num($qty, 11), 11, '0', STR_PAD_LEFT],
+            [$this->dec($qty, 11), 11],
             ['002', 3],
-            [$this->num($cents, 11), 11, '0', STR_PAD_LEFT],
+            [$this->dec($amount, 11), 11],
             ['004', 3],
-            ['0', 11, '0', STR_PAD_LEFT],
+            [$this->dec($returnQty, 11), 11],
             ['005', 3],
-            [$returns > 0 ? '-'.$this->num($returns, 10) : $this->num(0, 11), 11],
+            [$this->dec(0, 11), 11],
         ], self::PUR_LEN);
     }
 
-    /**
-     * TOT — 194 chars. 001 qty, 002 dollars, 003 on-hand, then 006/004/005.
-     */
     protected function tot(
         string $license,
         string $periodYmd,
         int $bidCount,
         int $sidCount,
         int $purCount,
-        int $totalQty,
-        int $totalReturns,
-        int $totalOnHand
+        float $totalQty,
+        float $totalDollars,
+        float $totalReturns,
+        float $totalOnHand = 0.0
     ): string {
         return $this->fields([
             ['TOT', 3],
             [$license, 8, '0', STR_PAD_LEFT],
             [$periodYmd, 8],
-            [$this->num($bidCount, 9), 9, '0', STR_PAD_LEFT],
-            [$this->num($sidCount, 9), 9, '0', STR_PAD_LEFT],
-            [$this->num($purCount, 9), 9, '0', STR_PAD_LEFT],
+            [$this->num($bidCount, 9), 9],
+            [$this->num($sidCount, 9), 9],
+            [$this->num($purCount, 9), 9],
             ['', 40],
             ['001', 3],
-            [$this->num($totalQty, 15), 15, '0', STR_PAD_LEFT],
-            ['', 18], // dollars blank, as in the approved Nashville file
+            [$this->dec($totalQty, 15), 15],
+            ['002', 3],
+            [$this->dec($totalDollars, 15), 15],
             ['003', 3],
-            [$this->num($totalOnHand, 15), 15, '0', STR_PAD_LEFT],
-            ['006', 3],
-            ['0', 15, '0', STR_PAD_LEFT],
+            [$this->dec($totalOnHand, 15), 15], // spec: sum of BID inventory
             ['004', 3],
-            ['0', 15, '0', STR_PAD_LEFT],
+            [$this->dec(0, 15), 15],
             ['005', 3],
-            [$totalReturns > 0 ? '-'.$this->num($totalReturns, 14) : $this->num(0, 15), 15],
+            [$this->dec($totalReturns, 15), 15],
+            ['006', 3],
+            [$this->dec(0, 15), 15],
         ], self::TOT_LEN);
     }
 
@@ -1545,7 +1438,7 @@ class TobaccoProductSalesFileService
         if (preg_match('/\b(little|filtered)\s+cigars?\b|\bfiltered\b|\bl\/c\b/', $name)) {
             return '003252';
         }
-        if (preg_match('/\b(cigs?|cigars?|cigarillos?|swisher|dutch|backwoods?|woods|leaf)\b/', $name)) {
+        if (preg_match('/\b(cigs?|cigars?|cigarillos?|swisher|dutch|backwoods?|woods|leaf|black\s*(&|and)\s*mild|game|white\s*owl|phillies|garcia|optimo|good\s*times)\b/', $name)) {
             return '003251';
         }
         if (preg_match('/\bpipe\b/', $name)) {
@@ -1650,5 +1543,169 @@ class TobaccoProductSalesFileService
         }
 
         return str_pad($value, $len, ' ', STR_PAD_RIGHT);
+    }
+
+    public const NACS4 = [
+        '003231' => '6133', '003251' => '119', '003252' => '119', '003227' => '119',
+        '003293' => '6155', '003212' => '113', '003217' => '112', '003211' => '112', '003213' => '113', '003261' => '6126',
+        '003241' => '116', '003221' => '115', '003292' => '6130', '003291' => '6125',
+    ];
+
+    /** MSA category, written the way the old approved files wrote it for this account. */
+
+    protected function legacyStyleCategory(Item $item): string
+    {
+        $name = strtolower((string) $item->description);
+        if (preg_match('/\b(zyn|velo|on!|rogue|nicotine\s+pouch(es)?|nic\.?\s+pouch(es)?|lucy)\b/', $name)
+            && ! preg_match('/\b(cigar|cigarillo|snuff|tobacco)\b/', $name)) {
+            return '003293';
+        }
+        $spec = $this->specCategory('', $item);
+        if ($spec !== '') {
+            return $spec;
+        }
+        if (preg_match('/\bblack\s*(&|and)\s*mild\b/', $name)) {
+            return '003251'; // all Black & Mild are cigars (as the approved files sent them)
+        }
+        $code = $this->nacsCode($item);
+        if ($code === '003263') {
+            return '003291'; // lighters, as the approved files sent them
+        }
+
+        return $code;
+    }
+
+    protected function uomCode(Item $item, string $cat): string
+    {
+        $name = strtoupper((string) $item->description);
+        if ($cat === '003231') {
+            return 'CT';
+        }
+        if (preg_match('/\bBOX\b/', $name)) {
+            return 'BX';
+        }
+        if (preg_match('/\b(CAN|TUB|CANISTER)\b/', $name)) {
+            return 'CN';
+        }
+        if (preg_match('/\b(POUCH|PCH)\b/', $name) && in_array($cat, ['003221', '003241'], true)) {
+            return 'PO';
+        }
+        if (preg_match('/\bBAG\b/', $name)) {
+            return 'BG';
+        }
+        if (preg_match('/\d\s*PK\b|\bPACK\b/', $name)) {
+            return 'PK';
+        }
+
+        return match ($cat) {
+            '003293', '003211', '003217' => 'RL',
+            '003213' => 'CN',
+            '003212' => 'PO',
+            '003241' => 'BG',
+            '003221' => 'PO',
+            '003261' => 'BX',
+            '003292' => 'EA',
+            default => 'DS',
+        };
+    }
+
+    /** Old files sent the 10-digit UPC core (no number-system digit, no check digit). */
+
+    protected function upcCore(string $code14): string
+    {
+        $digits = preg_replace('/\D+/', '', $code14) ?: '';
+        if ($digits === '' || (strlen($digits) === 14 && $digits[0] === '2')) {
+            return $digits; // no real UPC (synthetic code)
+        }
+        $upc12 = substr(str_pad($digits, 14, '0', STR_PAD_LEFT), -12);
+
+        return substr($upc12, 1, 10);
+    }
+
+    /** Signed decimal as the approved files write it: 00000034.49 / -0000003.00 */
+
+    protected function dec(float $value, int $len): string
+    {
+        $neg = $value < 0 && round(abs($value), 2) > 0;
+        $s = number_format(abs($value), 2, '.', '');
+        $w = $len - ($neg ? 1 : 0);
+        $s = str_pad($s, $w, '0', STR_PAD_LEFT);
+        if (strlen($s) > $w) {
+            $s = substr($s, -$w);
+        }
+
+        return ($neg ? '-' : '').$s;
+    }
+
+    protected function zipSp(string $zip): string
+    {
+        $digits = preg_replace('/\D+/', '', $zip) ?: '';
+
+        return substr($digits, 0, strlen($digits) >= 9 ? 9 : 5);
+    }
+
+    protected function invoiceNo($invoice): string
+    {
+        $no = trim((string) ($invoice->invoice_number ?? ''));
+        $no = preg_replace('/[^A-Za-z0-9\-]/', '', $no) ?? '';
+
+        return $no !== '' ? $no : (string) ($invoice->id ?? '');
+    }
+
+    /**
+     * MSA category codes as the current MULTICAT spec (Feb 2026) lists them:
+     * 003212 loose leaf chew, 003213 dry snuff, 003241 pipe, 003293 nicotine pouches (TDP).
+     */
+    protected function specCategory(string $cat, Item $item): string
+    {
+        $name = strtolower((string) $item->description);
+        $cat = trim($cat);
+        if ($cat === '3293') {
+            return '003293';
+        }
+        if (preg_match('/\bsnus\b/', $name)) {
+            return '003217';
+        }
+        if (preg_match('/\b(hookah|shisha|starbuzz|al\s*fakher|fumari)\b/', $name) && ! preg_match('/\b(e-?cig|vape|disposable|puffs?)\b/', $name)) {
+            return '003241';
+        }
+        if ($cat === '003211' && preg_match('/\b(cigs?|cigars?|cigarillos?|show\s+bk)\b/', $name)) {
+            return '003251';
+        }
+        if (preg_match('/\bpipe\b/', $name) && ! preg_match('/\b(cigar|cigarillo)s?\b/', $name)) {
+            return '003241';
+        }
+        if (preg_match('/\b(beech\s*nut|red\s*man|days\s+work|chewing|levi\s+garrett|big\s+red|stoker.?s\s+chew|chew)\b/', $name)) {
+            return '003212';
+        }
+        if (preg_match('/\b(garrett|bruton|c\.c\.|dry\s+snuff|scotch\s+snuff|sweet\s+snuff|railroad\s+mills)\b/', $name)) {
+            return '003213';
+        }
+
+        return $cat;
+    }
+
+    /** Packs per box for a wrap / cone item, read from its name; null when not a wrap/cone or unclear. */
+    protected function wrapPackCount(string $name): ?int
+    {
+        $n = strtoupper($name);
+        if (! preg_match('/\b(WRAPS?|CONES?|PACKWRAP)\b/', $n)) {
+            return null;
+        }
+        // drop prices: 2/.99, 4/$2.99, 2/$1.89, 4/99, $2.99, .99
+        $n = preg_replace('/\b\d+\s*\/\s*\$?\d*\.\d+|\b\d+\s*\/\s*\$\d+|\b\d+\s*\/\s*99\b|\$\s*\d*\.?\d+|\(\d+\/\$?[\d.]+\)/', ' ', $n) ?? $n;
+        // drop paper sizes like 1 1/4, 1 1/2
+        $n = preg_replace('/\b1\s+1\/[24]\b/', ' ', $n) ?? $n;
+        if (preg_match('/\b(\d{1,3})\s*\/\s*(\d{1,3})\s*\/\s*(\d{1,3})\s*(PK|P|CT)?\b/', $n, $m)) {
+            return max(1, (int) $m[2]); // 50/25/2PK -> 25 packs per box
+        }
+        if (preg_match('/\b(\d{1,3})\s*\/\s*(\d{1,3})\s*(PK|P|CT|PACK)?\b/', $n, $m)) {
+            return max(1, (int) $m[1]); // 25/2PK -> 25, 32/6PK -> 32
+        }
+        if (preg_match('/\b(\d{1,3})\s*(CT|PK)\b/', $n, $m) && (int) $m[1] >= 5) {
+            return (int) $m[1]; // 25CT, 15CT
+        }
+
+        return null;
     }
 }

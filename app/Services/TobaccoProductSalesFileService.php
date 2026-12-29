@@ -64,6 +64,9 @@ class TobaccoProductSalesFileService
 
     public const BID_PRICE_TAG_AT = 247;
 
+    /** Set true to mark the file as a Test file for MSA (HID column 16 = T). */
+    public bool $testFile = false;
+
     public function build(Company $company, string $periodStart, string $periodEnd, Collection $invoices, string $product = 'all'): string
     {
         $product = $this->normalizeProduct($product);
@@ -1117,7 +1120,9 @@ class TobaccoProductSalesFileService
         return $this->fields([
             ['HID', 3],
             [$license, 8, '0', STR_PAD_LEFT],
-            ['CIGS W', 6],
+            ['CIGS', 4],
+            [$this->isTestFile() ? 'T' : ' ', 1], // MSA: T = test file, blank = live
+            ['W', 1],
             [$periodYmd, 8],
             [$this->ascii($loc['name']), self::NAME_LEN],
             [$this->ascii($loc['address']), self::ADDR_LEN],
@@ -1735,5 +1740,17 @@ class TobaccoProductSalesFileService
         }
 
         return null;
+    }
+    /** Test file when set in code, or when the download link has ?test=1. */
+    protected function isTestFile(): bool
+    {
+        if ($this->testFile) {
+            return true;
+        }
+        try {
+            return function_exists('request') && request()->boolean('test');
+        } catch (\Throwable) {
+            return false;
+        }
     }
 }

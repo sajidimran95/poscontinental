@@ -704,6 +704,7 @@ new #[Layout('layouts.app'), Title('MSA Report')] class extends Component
             <div class="msa-report-actions">
                 @if ($isFileReport)
                     <a href="{{ route('reports.msa.file', ['from' => $period_start, 'to' => $period_end]) }}" class="desk-btn desk-btn-primary">Download MSA Report</a>
+                    <a href="{{ route('reports.msa.file', ['from' => $period_start, 'to' => $period_end, 'test' => 1]) }}" class="desk-btn" title="Same file marked as Test (T) for MSA — send this after any programming change until MSA approves">Download MSA Test File</a>
                 @else
                     <button type="button" wire:click="validateXml" class="desk-btn">Validate XML</button>
                     <button type="button" wire:click="downloadXml" class="desk-btn desk-btn-primary">Download XML</button>
@@ -776,6 +777,8 @@ new #[Layout('layouts.app'), Title('MSA Report')] class extends Component
                         <span>Period to</span>
                         <input type="date" wire:model.live="period_end" class="desk-input" max="{{ $maxPeriodDate }}" />
                     </label>
+                    {{-- Process type is for the Michigan Treasury XML only; the MSA file uses its two download buttons (Live / Test). --}}
+                    @if (! $isFileReport)
                     <label class="msa-field">
                         <span>Process type</span>
                         <select wire:model="process_type" class="desk-select">
@@ -783,6 +786,7 @@ new #[Layout('layouts.app'), Title('MSA Report')] class extends Component
                             <option value="P">Production (P)</option>
                         </select>
                     </label>
+                    @endif
                 </div>
                 <div class="msa-week-nav" style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-top:0.55rem">
                     <button type="button" wire:click="useThisMonth" class="desk-btn desk-btn-sm">This month (1 → today)</button>

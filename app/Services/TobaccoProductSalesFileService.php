@@ -1219,8 +1219,17 @@ class TobaccoProductSalesFileService
         $zip = $this->zipSp((string) ($customer?->zip_code ?: $ship['zip'] ?: $customer?->owner_zip ?: $co['zip']));
         $phone = $this->phone10($customer?->telephone, $customer?->mobile, $customer?->telephone2, $ship['phone'], $customer?->owner_telephone);
 
+        // Class of trade: the customer's own Category when set (Customer form), else what the old file sent.
         $legacy = MsaLegacy::customer($customer);
-        $type = $legacy[1] ?? 'Retail';
+        $cat = trim((string) ($customer?->customer_category ?? ''));
+        $cat = match (strtolower($cat)) {
+            '1', 'retail' => 'Retail',
+            '2', 'wholesale' => 'Wholesale',
+            '3', 'other' => 'OTHER',
+            '', '0' => '',
+            default => $this->ascii($cat),
+        };
+        $type = $cat !== '' ? $cat : ($legacy[1] ?? 'Retail');
 
         return $this->fields([
             ['SID', 3],
@@ -1651,7 +1660,7 @@ class TobaccoProductSalesFileService
 
     protected function invoiceNo($invoice): string
     {
-        $no = trim((string) ($invoice->invoice_number ?? ''));
+        $no = \App\Support\DesktopDocumentNumber::display((string) ($invoice->invoice_number ?? '')); // PC10-100088 -> 100088
         $no = preg_replace('/[^A-Za-z0-9\-]/', '', $no) ?? '';
 
         return $no !== '' ? $no : (string) ($invoice->id ?? '');

@@ -346,14 +346,27 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
             $item = Item::query()->where('company_id', $companyId)->find($this->itemId);
             $itemCode = $item?->item_code;
 
+            // Invoiced lines (type Invoice, by invoice date) and sales orders with no invoice yet
+            // (type Sales Order, by order date). One invoice per order, so lines are never doubled.
+            $firstInvoice = \Illuminate\Support\Facades\DB::table('invoices')
+                ->selectRaw('sales_order_id, MIN(id) as id')
+                ->where('company_id', $companyId)
+                ->whereRaw("UPPER(COALESCE(status, '')) NOT IN ('VOID', 'VOIDED', 'CANCELLED', 'CANCELED')")
+                ->groupBy('sales_order_id');
+
             $base = SalesOrderLine::query()
                 ->select('sales_order_lines.*')
+                ->addSelect([
+                    'invoices.id as doc_invoice_id',
+                    'invoices.invoice_number as doc_invoice_number',
+                    'invoices.invoice_date as doc_invoice_date',
+                    'sales_orders.order_date as doc_order_date',
+                ])
                 ->join('sales_orders', 'sales_orders.id', '=', 'sales_order_lines.sales_order_id')
-                ->join('invoices', 'invoices.sales_order_id', '=', 'sales_orders.id')
+                ->leftJoinSub($firstInvoice, 'fi', 'fi.sales_order_id', '=', 'sales_orders.id')
+                ->leftJoin('invoices', 'invoices.id', '=', 'fi.id')
                 ->where('sales_orders.company_id', $companyId)
-                ->where('invoices.company_id', $companyId)
                 ->whereRaw("UPPER(COALESCE(sales_orders.status, '')) NOT IN ('VOID', 'VOIDED', 'CANCELLED', 'CANCELED')")
-                ->whereRaw("UPPER(COALESCE(invoices.status, '')) NOT IN ('VOID', 'VOIDED', 'CANCELLED', 'CANCELED')")
                 ->where(function ($q) use ($itemCode) {
                     $q->where('sales_order_lines.item_id', $this->itemId);
                     if (filled($itemCode)) {
@@ -365,10 +378,11 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
             $outsideRangeCount = (clone $base)->count();
 
             $rows = (clone $base)
-                ->when($this->dateFrom !== '', fn ($q) => $q->whereDate('invoices.invoice_date', '>=', $this->dateFrom))
-                ->when($this->dateTo !== '', fn ($q) => $q->whereDate('invoices.invoice_date', '<=', $this->dateTo))
-                ->with(['salesOrder.customer', 'salesOrder.invoice'])
-                ->orderByDesc('invoices.invoice_date')
+                ->when($this->dateFrom !== '', fn ($q) => $q->whereRaw('DATE(COALESCE(invoices.invoice_date, sales_orders.order_date)) >= ?', [$this->dateFrom]))
+                ->when($this->dateTo !== '', fn ($q) => $q->whereRaw('DATE(COALESCE(invoices.invoice_date, sales_orders.order_date)) <= ?', [$this->dateTo]))
+                ->with(['salesOrder.customer'])
+                ->orderByRaw('COALESCE(invoices.invoice_date, sales_orders.order_date) DESC')
+                ->orderByDesc('sales_order_lines.id')
                 ->limit(500)
                 ->get();
 
@@ -384,14 +398,20 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
 
             return abs($shipped) > 0.00001 ? $shipped : $ordered;
         };
-        $totalQty = $rows->sum(fn ($r) => $lineQty($r));
-        $totalSales = $rows->sum(fn ($r) => (float) $r->line_total);
-        $orderCount = $rows->pluck('sales_order_id')->unique()->count();
+        $invoiced = $rows->filter(fn ($r) => ! empty($r->doc_invoice_id));
+        $notInvoiced = $rows->filter(fn ($r) => empty($r->doc_invoice_id));
+        // Qty Sold / Sales $ / velocity = invoiced only (same as the Item Velocity report and MSA).
+        $totalQty = $invoiced->sum(fn ($r) => $lineQty($r));
+        $totalSales = $invoiced->sum(fn ($r) => (float) $r->line_total);
+        $orderCount = $invoiced->pluck('doc_invoice_id')->unique()->count();
+        $soQty = $notInvoiced->sum(fn ($r) => (float) $r->qty_ordered);
+        $soSales = $notInvoiced->sum(fn ($r) => (float) $r->line_total);
+        $soCount = $notInvoiced->pluck('sales_order_id')->unique()->count();
 
         if ($this->dateFrom !== '' && $this->dateTo !== '') {
             $days = max(1, (int) \Illuminate\Support\Carbon::parse($this->dateFrom)->diffInDays(\Illuminate\Support\Carbon::parse($this->dateTo)) + 1);
         } elseif ($rows->isNotEmpty()) {
-            $dates = $rows->map(fn ($r) => optional($r->salesOrder?->invoice?->invoice_date ?? $r->salesOrder?->order_date)->toDateString())->filter();
+            $dates = $rows->map(fn ($r) => substr((string) ($r->doc_invoice_date ?: $r->doc_order_date), 0, 10))->filter();
             $days = max(1, (int) \Illuminate\Support\Carbon::parse($dates->min())->diffInDays(\Illuminate\Support\Carbon::parse($dates->max())) + 1);
         } else {
             $days = 1;
@@ -410,6 +430,9 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
             'totalQty' => $totalQty,
             'totalSales' => $totalSales,
             'orderCount' => $orderCount,
+            'soQty' => $soQty,
+            'soSales' => $soSales,
+            'soCount' => $soCount,
             'avgDailyQty' => $totalQty / $days,
             'outsideRangeCount' => $outsideRangeCount,
         ]);
@@ -631,11 +654,11 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
             @if ($item)
                 <div class="rpt-stats">
                     <div class="rpt-stat">
-                        <span class="rpt-stat-lbl">Orders</span>
+                        <span class="rpt-stat-lbl">Invoices</span>
                         <span class="rpt-stat-val">{{ number_format($orderCount) }}</span>
                     </div>
                     <div class="rpt-stat">
-                        <span class="rpt-stat-lbl">Qty Sold</span>
+                        <span class="rpt-stat-lbl">Invoice Qty</span>
                         <span class="rpt-stat-val">{{ number_format($totalQty, 2) }}</span>
                     </div>
                     <div class="rpt-stat">
@@ -643,8 +666,12 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
                         <span class="rpt-stat-val">{{ number_format($avgDailyQty, 2) }}</span>
                     </div>
                     <div class="rpt-stat">
-                        <span class="rpt-stat-lbl">Sales $</span>
+                        <span class="rpt-stat-lbl">Invoice $</span>
                         <span class="rpt-stat-val">${{ number_format($totalSales, 2) }}</span>
+                    </div>
+                    <div class="rpt-stat" title="Sales orders not invoiced yet (not in Invoice Qty / velocity)">
+                        <span class="rpt-stat-lbl">Sales Orders</span>
+                        <span class="rpt-stat-val">{{ number_format($soCount) }} · {{ number_format($soQty, 2) }} · ${{ number_format($soSales, 2) }}</span>
                     </div>
                 </div>
             @endif
@@ -653,6 +680,7 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
         <div class="desk-grid">
             <table class="desk-table iv-table">
                 <colgroup>
+                    <col style="width:7.5rem" />
                     <col style="width:8rem" />
                     <col style="width:8rem" />
                     <col />
@@ -663,8 +691,9 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
                 </colgroup>
                 <thead>
                     <tr>
-                        <th class="iv-l">Order Date</th>
-                        <th class="iv-l">Order No</th>
+                        <th class="iv-l">Type</th>
+                        <th class="iv-l">Date</th>
+                        <th class="iv-l">Number</th>
                         <th class="iv-l">Customer</th>
                         <th class="iv-r">Qty Ordered</th>
                         <th class="iv-r">Qty Shipped</th>
@@ -675,12 +704,26 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
                 <tbody>
                     @forelse ($rows as $row)
                         <tr>
-                            <td class="iv-l">{{ optional($row->salesOrder?->invoice?->invoice_date ?? $row->salesOrder?->order_date)?->format('n/j/Y') }}</td>
+                            @php
+                                $isInvoice = ! empty($row->doc_invoice_id);
+                                $docDate = $isInvoice ? $row->doc_invoice_date : $row->doc_order_date;
+                                $docNo = $isInvoice
+                                    ? \App\Support\DesktopDocumentNumber::display((string) $row->doc_invoice_number)
+                                    : $row->salesOrder?->order_number;
+                            @endphp
+                            <td class="iv-l">
+                                @if ($isInvoice)
+                                    <span class="desk-badge" style="background:#e2efda;color:#375623;padding:1px 6px;border-radius:4px">Invoice</span>
+                                @else
+                                    <span class="desk-badge" style="background:#fff2cc;color:#7f6000;padding:1px 6px;border-radius:4px">Sales Order</span>
+                                @endif
+                            </td>
+                            <td class="iv-l">{{ $docDate ? \Illuminate\Support\Carbon::parse($docDate)->format('n/j/Y') : '' }}</td>
                             <td class="desk-num iv-l">
                                 @if ($row->salesOrder && Route::has('sales.orders.edit'))
-                                    <a href="{{ route('sales.orders.edit', $row->salesOrder) }}" wire:navigate>{{ $row->salesOrder->order_number }}</a>
+                                    <a href="{{ route('sales.orders.edit', $row->salesOrder) }}" wire:navigate title="Sales order {{ $row->salesOrder->order_number }}">{{ $docNo }}</a>
                                 @else
-                                    {{ $row->salesOrder?->order_number }}
+                                    {{ $docNo }}
                                 @endif
                             </td>
                             <td class="iv-l">{{ $row->salesOrder?->customer?->company_name ?: '—' }}</td>
@@ -691,7 +734,7 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
                         </tr>
                     @empty
                         <tr class="is-empty">
-                            <td colspan="7">
+                            <td colspan="8">
                                 @if (! $item)
                                     Lookup an item to view velocity.
                                 @elseif ($outsideRangeCount > 0)
@@ -712,7 +755,10 @@ new #[Layout('layouts.app'), Title('Item Velocity')] class extends Component
         <div class="desk-footer">
             <span>
                 @if ($item)
-                    {{ number_format($rows->count()) }} line(s) · Qty {{ number_format($totalQty, 2) }} · Sales ${{ number_format($totalSales, 2) }}
+                    {{ number_format($rows->count()) }} line(s) · Invoice Qty {{ number_format($totalQty, 2) }} · Invoice ${{ number_format($totalSales, 2) }}
+                    @if ($soCount > 0)
+                        · Sales Orders (not invoiced) {{ number_format($soQty, 2) }} · ${{ number_format($soSales, 2) }}
+                    @endif
                 @else
                     Ready for inquiry · Browse (F3) to pick an existing code / UPC
                 @endif

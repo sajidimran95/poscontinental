@@ -48,14 +48,14 @@ class ItemVelocityExport
             ['Category', 'category', 'text', 16],
             ['Manufacturer', 'manufacturer', 'text', 16],
             ['U/M', 'uom', 'text', 7],
-            ['Orders', 'orders', 'int', 9],
+            ['Invoices', 'orders', 'int', 9],
             ['Customers', 'customers', 'int', 10],
-            ['Qty Sold', 'qty', 'qty', 11],
+            ['Invoice Qty', 'qty', 'qty', 11],
             ['Qty Shipped', 'qty_shipped', 'qty', 11],
-            ['Sales $', 'sales', 'money', 13],
-            ['Not Invoiced Qty', 'open_qty', 'qty', 12],
-            ['Not Invoiced $', 'open_sales', 'money', 13],
-            ['Not Invoiced SOs', 'open_orders', 'int', 11],
+            ['Invoice $', 'sales', 'money', 13],
+            ['Sales Order Qty (not invoiced)', 'open_qty', 'qty', 14],
+            ['Sales Order Amount (not invoiced)', 'open_sales', 'money', 14],
+            ['Sales Orders (not invoiced)', 'open_orders', 'int', 12],
             ['Avg Price', 'avg_price', 'money', 11],
             ['Avg / Day', 'avg_day', 'qty', 10],
             ['Avg / Week', 'avg_week', 'qty', 11],
@@ -154,10 +154,10 @@ class ItemVelocityExport
         // ---- KPI cards (row 5 label, row 6 value) ----
         $kpis = [
             ['Items', (int) $summary['items'], '#,##0'],
-            ['Qty Sold', (float) $summary['qty'], '#,##0.00'],
-            ['Sales $', (float) $summary['sales'], '"$"#,##0.00'],
-            ['Orders', (int) $summary['orders'], '#,##0'],
-            ['Not Invoiced Qty', (float) ($summary['open_qty'] ?? 0), '#,##0.00'],
+            ['Invoice Qty', (float) $summary['qty'], '#,##0.00'],
+            ['Invoice $', (float) $summary['sales'], '"$"#,##0.00'],
+            ['Invoices', (int) $summary['orders'], '#,##0'],
+            ['Sales Order Qty', (float) ($summary['open_qty'] ?? 0), '#,##0.00'],
             ['Avg Qty / Day', (float) $summary['avg_day'], '#,##0.00'],
             ['Fast (A) Items', (int) ($summary['by_class']['A']['items'] ?? 0), '#,##0'],
             ['Low Supply (<14d)', (int) $summary['low_supply'], '#,##0'],
@@ -325,14 +325,14 @@ class ItemVelocityExport
         ]);
         $sheet->getRowDimension(1)->setRowHeight(28);
         $sheet->mergeCells('A2:F2');
-        $sheet->setCellValue('A2', trim(($meta['company'] ?? '').'   •   Period: '.($meta['period'] ?? '').'   •   Ranked by '.(($summary['basis'] ?? 'qty') === 'sales' ? 'Sales $' : 'Qty Sold')));
+        $sheet->setCellValue('A2', trim(($meta['company'] ?? '').'   •   Period: '.($meta['period'] ?? '').'   •   Ranked by '.(($summary['basis'] ?? 'qty') === 'sales' ? 'Invoice $' : 'Invoice Qty')));
         $sheet->getStyle('A2:F2')->applyFromArray([
             'font' => ['color' => ['rgb' => '334155']],
             'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['rgb' => self::NAVY_SOFT]],
             'alignment' => ['indent' => 1],
         ]);
 
-        $headers = ['Class', 'Meaning', 'Items', 'Qty Sold', 'Sales $', '% of Sales'];
+        $headers = ['Class', 'Meaning', 'Items', 'Invoice Qty', 'Invoice $', '% of Sales'];
         foreach ($headers as $i => $h) {
             $sheet->setCellValue(Coordinate::stringFromColumnIndex($i + 1).'4', $h);
         }
